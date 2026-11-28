@@ -1,0 +1,6 @@
+{
+  "name": "MIT Manipal Academic Portal",
+  "description": "An interactive academic management ecosystem for students, faculty, and administrators of Manipal Institute of Technology (MIT), Manipal — uniting SLCM, LMS, Impartus lectures, PYQ archives, AI Study Assistant, and Practice Test Generator.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
