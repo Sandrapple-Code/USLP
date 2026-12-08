@@ -55,7 +55,11 @@ systemRouter.get('/status', async (_req, res) => {
 
 systemRouter.get('/migrations', requireAuth, requireRole('admin'), (_req, res) => {
   try {
-    const files = ['001_initial_schema.sql', '002_rls_policies.sql'];
+    const files = [
+      '001_initial_schema.sql',
+      '002_rls_policies.sql',
+      '003_hybrid_semantic_search.sql',
+    ];
     const payload = files.map((fileName) => {
       const fullPath = path.resolve(migrationsDir, fileName);
       if (!fullPath.startsWith(migrationsDir + path.sep)) {
@@ -117,6 +121,7 @@ systemRouter.get(
           },
           vectorDatabase: {
             ready: false,
+            hybridSearchReady: false,
             totalChunks: 0,
             embeddingModel: GEMINI_EMBEDDING_MODEL,
             dimensions: EMBEDDING_DIMENSION,
@@ -151,6 +156,7 @@ systemRouter.get(
         subjectsCount,
         bucketsRes,
         chunksRes,
+        hybridProbeRes,
         allDocsRes,
         errorDocsRes,
         failedDocsRes,
@@ -164,6 +170,7 @@ systemRouter.get(
         admin.from('subjects').select('id', { count: 'exact', head: true }),
         admin.storage.listBuckets(),
         admin.from('document_chunks').select('id', { count: 'exact', head: true }),
+        admin.from('document_chunks').select('content_tsv').limit(1),
         admin
           .from('documents')
           .select('id, title, document_type, source_filename, file_size_bytes, processing_status, chunk_count, error_message, created_at, updated_at, subjects(code, name)')
@@ -222,6 +229,7 @@ systemRouter.get(
         },
         vectorDatabase: {
           ready: !chunksRes.error,
+          hybridSearchReady: !chunksRes.error && !hybridProbeRes.error,
           totalChunks: chunksRes.count ?? 0,
           embeddingModel: GEMINI_EMBEDDING_MODEL,
           dimensions: EMBEDDING_DIMENSION,

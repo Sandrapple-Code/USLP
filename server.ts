@@ -30,7 +30,7 @@ async function startServer() {
   app.use('/api/auth', authRouter);
   app.use('/api/admin', adminRouter);
   app.use('/api/academics', academicsRouter);
-  app.use('/api', contentRouter);
+  app.use('/api/content', contentRouter);
   app.use('/api/ai', aiRouter);
 
   // Express error handler (catches Multer size/type rejections and JSON syntax errors cleanly)

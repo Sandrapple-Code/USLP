@@ -22,6 +22,7 @@ import {
   StatusText,
 } from '../components/ui/Primitives';
 import { FileUploadZone } from '../components/ui/FileUploadZone';
+import { SemanticSearchPanel } from '../components/search/SemanticSearchPanel';
 
 interface LectureRow {
   id: string;
@@ -92,6 +93,7 @@ export function LecturesPage() {
   const [player, setPlayer] = useState<LecturePlayerState | null>(null);
   const [playerLoading, setPlayerLoading] = useState(false);
   const [transcriptQuery, setTranscriptQuery] = useState('');
+  const [pendingSeekSec, setPendingSeekSec] = useState<number | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
   const loadLectures = useCallback(async () => {
@@ -185,9 +187,10 @@ export function LecturesPage() {
     }
   };
 
-  const openPlayer = async (lec: LectureRow) => {
+  const openPlayer = async (lec: LectureRow, initialSeekSec: number | null = null) => {
     setPlayerLoading(true);
     setTranscriptQuery('');
+    setPendingSeekSec(initialSeekSec);
     try {
       const res = await apiRequest<{
         signedVideoUrl: string | null;
@@ -205,6 +208,15 @@ export function LecturesPage() {
     } finally {
       setPlayerLoading(false);
     }
+  };
+
+  const handleJumpToLectureTimestamp = (lectureId: string, timestampSec: number | null) => {
+    const target = lectures.find((l) => l.id === lectureId);
+    if (!target) {
+      showToast('Lecture record is outside your current list.', 'warning');
+      return;
+    }
+    void openPlayer(target, timestampSec);
   };
 
   const handleDelete = async (lec: LectureRow) => {
@@ -251,7 +263,7 @@ export function LecturesPage() {
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
           <div>
             <label htmlFor="lec-search" className="text-xs font-semibold text-[#303030] block mb-1.5">
-              Search Title / Topic
+              Filter by Title / Topic
             </label>
             <div className="relative">
               <Search className="w-4 h-4 text-[#6B6358] absolute left-3 top-1/2 -translate-y-1/2" />
@@ -290,6 +302,16 @@ export function LecturesPage() {
           </SelectField>
         </div>
       </Card>
+
+      {/* Semantic Lecture & Timestamp Search */}
+      <SemanticSearchPanel
+        defaultCategory="lecture_transcript"
+        hideCategoryFilter
+        compact
+        title="Semantic Lecture & Timestamp Search"
+        placeholder="Search concepts discussed in lectures (e.g. 'Banker's algorithm safety check')..."
+        onOpenLectureTimestamp={handleJumpToLectureTimestamp}
+      />
 
       {/* Subject -> Professor -> Lectures Tree */}
       {groupedBySubject.length === 0 ? (
@@ -486,6 +508,12 @@ export function LecturesPage() {
               <video
                 ref={videoRef}
                 controls
+                onLoadedMetadata={() => {
+                  if (pendingSeekSec !== null && videoRef.current) {
+                    videoRef.current.currentTime = pendingSeekSec;
+                    setPendingSeekSec(null);
+                  }
+                }}
                 src={player.signedVideoUrl || player.videoUrl || undefined}
                 className="w-full rounded-xl bg-[#1E1A17] max-h-[380px]"
               />

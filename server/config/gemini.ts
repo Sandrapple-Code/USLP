@@ -24,7 +24,26 @@ export function getGeminiClient(): GoogleGenAI | null {
   return cachedAi;
 }
 
-export async function embedTexts(texts: string[]): Promise<number[][]> {
+export type EmbeddingTaskType = 'RETRIEVAL_DOCUMENT' | 'RETRIEVAL_QUERY';
+
+/**
+ * L2-normalize vectors when truncating Matryoshka (MRL) embeddings to 768 dims
+ * so pgvector cosine distance (<=>) and similarity scores remain accurate.
+ */
+function normalizeVector(values: number[]): number[] {
+  let normSq = 0;
+  for (let i = 0; i < values.length; i++) {
+    normSq += values[i] * values[i];
+  }
+  const norm = Math.sqrt(normSq);
+  if (norm === 0 || !Number.isFinite(norm)) return values;
+  return values.map((v) => v / norm);
+}
+
+export async function embedTexts(
+  texts: string[],
+  taskType: EmbeddingTaskType = 'RETRIEVAL_DOCUMENT'
+): Promise<number[][]> {
   const ai = getGeminiClient();
   if (!ai) {
     throw new Error('GEMINI_API_KEY is not configured on the server.');
@@ -40,6 +59,7 @@ export async function embedTexts(texts: string[]): Promise<number[][]> {
       model: GEMINI_EMBEDDING_MODEL,
       contents: batch,
       config: {
+        taskType,
         outputDimensionality: EMBEDDING_DIMENSION,
       },
     });
@@ -53,14 +73,14 @@ export async function embedTexts(texts: string[]): Promise<number[][]> {
       if (!emb.values || emb.values.length !== EMBEDDING_DIMENSION) {
         throw new Error(`Expected ${EMBEDDING_DIMENSION}-dim embedding vector from ${GEMINI_EMBEDDING_MODEL}.`);
       }
-      vectors.push(emb.values);
+      vectors.push(normalizeVector(emb.values));
     }
   }
   return vectors;
 }
 
 export async function embedSingleQuery(query: string): Promise<number[]> {
-  const [vec] = await embedTexts([query]);
+  const [vec] = await embedTexts([query], 'RETRIEVAL_QUERY');
   return vec;
 }
 

@@ -70,6 +70,7 @@ interface AdminDiagnosticsPayload {
   };
   vectorDatabase: {
     ready: boolean;
+    hybridSearchReady?: boolean;
     totalChunks: number;
     embeddingModel: string;
     dimensions: number;
@@ -388,6 +389,12 @@ export function SystemSettingsPage() {
               <div className="py-2 flex items-center justify-between">
                 <span className="text-[#6B6358]">Extension</span>
                 <span className="font-semibold text-[#303030]">pgvector (HNSW Cosine Index)</span>
+              </div>
+              <div className="py-2 flex items-center justify-between">
+                <span className="text-[#6B6358]">Hybrid Semantic + FTS</span>
+                <span className="font-semibold text-[#303030]">
+                  {data?.vectorDatabase.hybridSearchReady ? 'Active (Migration 003)' : 'Cosine Only (Run Migration 003)'}
+                </span>
               </div>
               <div className="py-2 flex items-center justify-between">
                 <span className="text-[#6B6358]">Embedding Dimensions</span>

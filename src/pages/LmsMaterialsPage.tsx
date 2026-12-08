@@ -24,6 +24,7 @@ import {
   StatusText,
 } from '../components/ui/Primitives';
 import { FileUploadZone } from '../components/ui/FileUploadZone';
+import { SemanticSearchPanel } from '../components/search/SemanticSearchPanel';
 
 interface CourseMaterialRow {
   id: string;
@@ -454,7 +455,16 @@ export function LmsMaterialsPage() {
 
       {/* TAB 1: MATERIALS */}
       {tab === 'materials' && (
-        materialsBySubject.length === 0 ? (
+        <div className="space-y-4">
+          <SemanticSearchPanel
+            defaultCategory="lms_material"
+            hideCategoryFilter
+            compact
+            title="Semantic Course Material Search"
+            placeholder="Search inside uploaded PDFs & notes by meaning (e.g. 'deadlock recovery strategies')..."
+          />
+
+          {materialsBySubject.length === 0 ? (
           <Card className="p-6">
             <EmptyState
               title="No LMS course materials uploaded yet"
@@ -530,7 +540,8 @@ export function LmsMaterialsPage() {
               </Card>
             ))}
           </div>
-        )
+        )}
+        </div>
       )}
 
       {/* TAB 2: ASSIGNMENTS */}

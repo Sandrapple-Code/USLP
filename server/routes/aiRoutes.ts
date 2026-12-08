@@ -4,12 +4,56 @@ import { getSupabaseAdmin } from '../config/supabase.ts';
 import { mapGeminiError } from '../config/gemini.ts';
 import { type AuthedRequest, requireAuth } from '../middleware/auth.ts';
 import { runHybridRagQuery } from '../services/ragQueryService.ts';
+import { semanticSearchChunks } from '../services/semanticSearchService.ts';
 import {
   generateRagPracticeTest,
   type GeneratedQuestion,
 } from '../services/testGeneratorService.ts';
 
 export const aiRouter = express.Router();
+
+// ============================================================================
+// SEMANTIC + HYBRID VECTOR SEARCH (Across LMS Notes, Lectures & PYQs)
+// ============================================================================
+aiRouter.post('/search', requireAuth, async (req: AuthedRequest, res) => {
+  try {
+    const schema = z.object({
+      query: z.string().trim().min(2, 'Enter at least 2 characters to search.').max(500),
+      subjectId: z.string().uuid().optional().nullable(),
+      documentCategory: z
+        .enum(['all', 'lecture_transcript', 'lms_material', 'pyq_paper', 'academic_document'])
+        .optional(),
+      limit: z.number().int().min(1).max(25).optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid search query.' });
+      return;
+    }
+
+    const { query, subjectId, documentCategory, limit } = parsed.data;
+    const documentTypes =
+      documentCategory && documentCategory !== 'all' ? [documentCategory] : null;
+
+    const { hits, searchMode } = await semanticSearchChunks({
+      user: req.user!,
+      query,
+      subjectId: subjectId || null,
+      documentTypes,
+      matchThreshold: 0.24,
+      matchCount: limit ?? 12,
+    });
+
+    res.json({
+      query,
+      searchMode,
+      results: hits,
+    });
+  } catch (err) {
+    const mapped = mapGeminiError(err);
+    res.status(mapped.status).json({ error: mapped.message });
+  }
+});
 
 // ============================================================================
 // HYBRID RAG AI ACADEMIC ASSISTANT (Per-User Persistent Chat History)

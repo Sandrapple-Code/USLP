@@ -165,3 +165,30 @@ export interface TestHistoryRecord {
   completed_at?: string | null;
   created_at: string;
 }
+
+export interface SemanticSearchHit {
+  id: string;
+  documentId: string;
+  content: string;
+  documentType: string;
+  subjectId: string | null;
+  subjectCode: string | null;
+  subjectName: string | null;
+  lectureId: string | null;
+  lectureTitle: string | null;
+  topic: string;
+  sourceFilename: string;
+  timestampSec: number | null;
+  timestampLabel: string | null;
+  similarity: number;
+  lexicalScore: number;
+  combinedScore: number;
+  matchSource: 'hybrid' | 'semantic' | 'keyword';
+  snippet: string;
+}
+
+export interface SemanticSearchResponse {
+  query: string;
+  searchMode: 'hybrid_rrf' | 'pgvector_cosine';
+  results: SemanticSearchHit[];
+}
