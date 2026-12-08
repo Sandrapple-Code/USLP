@@ -23,6 +23,7 @@ const loginSchema = z.object({
  * Automatically locks itself as soon as at least 1 admin profile exists in PostgreSQL.
  */
 authRouter.post('/bootstrap-admin', requireSupabase, async (req, res) => {
+  let bootstrapStage = 'validating registration';
   try {
     const parsed = bootstrapSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -33,6 +34,7 @@ authRouter.post('/bootstrap-admin', requireSupabase, async (req, res) => {
     const admin = getSupabaseAdmin()!;
     const authClient = getSupabaseAuthClient()!;
 
+    bootstrapStage = 'checking for an existing administrator';
     const { count, error: countErr } = await admin
       .from('profiles')
       .select('id', { count: 'exact', head: true })
@@ -53,6 +55,7 @@ authRouter.post('/bootstrap-admin', requireSupabase, async (req, res) => {
     const { fullName, email, password, employeeId } = parsed.data;
     const normalizedEmail = email.trim().toLowerCase();
 
+    bootstrapStage = 'creating the Supabase Auth user';
     const { data: createdAuth, error: createErr } = await admin.auth.admin.createUser({
       email: normalizedEmail,
       password,
@@ -66,6 +69,7 @@ authRouter.post('/bootstrap-admin', requireSupabase, async (req, res) => {
     }
 
     const userId = createdAuth.user.id;
+    bootstrapStage = 'creating the administrator profile';
     const { error: profErr } = await admin.from('profiles').insert({
       id: userId,
       email: normalizedEmail,
@@ -75,19 +79,27 @@ authRouter.post('/bootstrap-admin', requireSupabase, async (req, res) => {
     });
 
     if (profErr) {
+      bootstrapStage = 'cleaning up the Auth user after profile creation failed';
       await admin.auth.admin.deleteUser(userId);
       res.status(500).json({ error: `Failed to create admin profile: ${profErr.message}` });
       return;
     }
 
-    await admin.from('administrators').insert({
+    bootstrapStage = 'creating the administrator record';
+    const { error: administratorErr } = await admin.from('administrators').insert({
       profile_id: userId,
       employee_id: employeeId?.trim() || 'MIT-ADMIN-001',
       title: 'Chief Academic Administrator',
       department: 'Academic Section, MIT Manipal',
     });
 
+    if (administratorErr) {
+      res.status(500).json({ error: `Failed to create administrator record: ${administratorErr.message}` });
+      return;
+    }
+
     // Sign in to issue a verified Supabase JWT session
+    bootstrapStage = 'signing in the new administrator';
     const { data: signInData, error: signInErr } = await authClient.auth.signInWithPassword({
       email: normalizedEmail,
       password,
@@ -129,7 +141,9 @@ authRouter.post('/bootstrap-admin', requireSupabase, async (req, res) => {
       },
     });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Admin bootstrap failed.' });
+    const message = err instanceof Error ? err.message : 'Unexpected bootstrap failure.';
+    console.error(`[bootstrap-admin] Failed while ${bootstrapStage}: ${message}`);
+    res.status(500).json({ error: `Administrator setup failed while ${bootstrapStage}: ${message}` });
   }
 });
 

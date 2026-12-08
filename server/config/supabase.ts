@@ -46,6 +46,7 @@ export interface DatabaseReadiness {
   schemaReady: boolean;
   hasAdminAccount: boolean;
   storageReady: boolean;
+  storageError?: string;
   error?: string;
 }
 
@@ -93,13 +94,20 @@ export async function checkDatabaseReadiness(): Promise<DatabaseReadiness> {
       'admission-docs',
       'student-submissions',
     ];
-    const storageReady = !bucketErr && requiredBuckets.every((id) => bucketIds.has(id));
+    const missingBuckets = requiredBuckets.filter((id) => !bucketIds.has(id));
+    const storageReady = !bucketErr && missingBuckets.length === 0;
+    const storageError =
+      bucketErr?.message ||
+      (missingBuckets.length > 0
+        ? `Required storage buckets not found: ${missingBuckets.join(', ')}`
+        : undefined);
 
     return {
       connected: true,
       schemaReady: true,
       hasAdminAccount: (count ?? 0) > 0,
       storageReady,
+      storageError,
     };
   } catch (err) {
     return {
