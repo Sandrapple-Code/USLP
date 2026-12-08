@@ -1,8 +1,8 @@
 import { Type } from '@google/genai';
 import { getSupabaseAdmin } from '../config/supabase.ts';
-import { embedSingleQuery, GEMINI_CHAT_MODEL, getGeminiClient } from '../config/gemini.ts';
+import { GEMINI_CHAT_MODEL, getGeminiClient } from '../config/gemini.ts';
 import type { AuthenticatedUser } from '../middleware/auth.ts';
-import { formatSec } from './ragIngestionService.ts';
+import { semanticSearchChunks } from './semanticSearchService.ts';
 
 export interface GeneratedQuestion {
   id: string;
@@ -53,30 +53,15 @@ export async function generateRagPracticeTest(params: {
   const topicText =
     params.topics.length > 0 ? params.topics.join(', ') : `${subject.name} core concepts`;
   const retrievalQuery = `${subject.code} ${subject.name} ${topicText}`;
-  const queryEmbedding = await embedSingleQuery(retrievalQuery);
 
-  const { data: chunks, error: rpcErr } = await admin.rpc('match_document_chunks', {
-    query_embedding: `[${queryEmbedding.join(',')}]`,
-    match_threshold: 0.25,
-    match_count: 10,
-    filter_subject_ids: [subject.id],
-    filter_doc_types: params.sourceTypes.length > 0 ? params.sourceTypes : null,
-    filter_semester_id: null,
+  const { hits: retrieved } = await semanticSearchChunks({
+    user: params.user,
+    query: retrievalQuery,
+    subjectId: subject.id,
+    documentTypes: params.sourceTypes.length > 0 ? params.sourceTypes : null,
+    matchThreshold: 0.22,
+    matchCount: 10,
   });
-
-  if (rpcErr) {
-    throw new Error(`Vector retrieval failed: ${rpcErr.message}`);
-  }
-
-  const retrieved = (chunks ?? []) as Array<{
-    document_id: string;
-    content: string;
-    document_type: string;
-    source_filename: string;
-    timestamp_start_sec: number | null;
-    topic: string | null;
-    similarity: number;
-  }>;
 
   if (retrieved.length === 0) {
     const err = new Error(
@@ -89,8 +74,8 @@ export async function generateRagPracticeTest(params: {
   const contextStr = retrieved
     .map(
       (c, i) =>
-        `[CHUNK ${i + 1}] Source: ${c.source_filename} (${c.document_type}${
-          c.timestamp_start_sec !== null ? ` @ ${formatSec(c.timestamp_start_sec)}` : ''
+        `[CHUNK ${i + 1}] Source: ${c.sourceFilename} (${c.documentType}${
+          c.timestampLabel ? ` @ ${c.timestampLabel}` : ''
         })\n${c.content}`
     )
     .join('\n\n---\n\n');
@@ -208,7 +193,7 @@ export async function generateRagPracticeTest(params: {
         correctAnswerText:
           String(q.correctAnswerText || (correctIndex !== null ? options[correctIndex] : '')).trim(),
         explanation: String(q.explanation || 'Refer to the cited course material.').trim(),
-        sourceCitation: String(q.sourceCitation || retrieved[0].source_filename).trim(),
+        sourceCitation: String(q.sourceCitation || retrieved[0].sourceFilename).trim(),
       };
     })
     .filter((q) => q.prompt.length > 0);
@@ -216,12 +201,12 @@ export async function generateRagPracticeTest(params: {
   const uniqueSources = Array.from(
     new Map(
       retrieved.map((c) => [
-        c.source_filename,
+        c.sourceFilename,
         {
-          documentId: c.document_id,
-          sourceFilename: c.source_filename,
-          documentType: c.document_type,
-          timestampLabel: c.timestamp_start_sec !== null ? formatSec(c.timestamp_start_sec) : null,
+          documentId: c.documentId,
+          sourceFilename: c.sourceFilename,
+          documentType: c.documentType,
+          timestampLabel: c.timestampLabel,
         },
       ])
     ).values()

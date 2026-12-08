@@ -1,4 +1,6 @@
+import path from 'path';
 import { RecursiveCharacterTextSplitter } from '@langchain/textsplitters';
+import WordExtractor from 'word-extractor';
 import { getSupabaseAdmin } from '../config/supabase.ts';
 import {
   embedTexts,
@@ -85,6 +87,11 @@ async function extractPdfText(buffer: Buffer): Promise<string> {
   }
 
   throw new Error('PDF parser library could not be initialized.');
+}
+
+async function extractWordText(buffer: Buffer): Promise<string> {
+  const document = await new WordExtractor().extract(buffer);
+  return cleanExtractedText(document.getBody());
 }
 
 function parseTimestampToSec(mmss: string): number {
@@ -292,17 +299,30 @@ async function runIngestionPipeline(params: {
         throw new Error('Uploaded file content is empty.');
       }
 
-      const isPdf =
-        doc.mime_type === 'application/pdf' ||
-        (doc.source_filename ?? '').toLowerCase().endsWith('.pdf');
+      const sourceExtension = path.extname(doc.source_filename ?? '').toLowerCase();
+      const isPdf = doc.mime_type === 'application/pdf' || sourceExtension === '.pdf';
+      const isWordDocument = sourceExtension === '.doc' || sourceExtension === '.docx';
+      const isPlainText =
+        sourceExtension === '.txt' ||
+        sourceExtension === '.md' ||
+        (doc.mime_type ?? '').startsWith('text/');
 
-      const extractedText = isPdf
-        ? await extractPdfText(fileBuffer)
-        : cleanExtractedText(fileBuffer.toString('utf-8'));
+      let extractedText: string;
+      if (isPdf) {
+        extractedText = await extractPdfText(fileBuffer);
+      } else if (isWordDocument) {
+        extractedText = await extractWordText(fileBuffer);
+      } else if (isPlainText) {
+        extractedText = cleanExtractedText(fileBuffer.toString('utf-8'));
+      } else {
+        throw new Error(
+          `Unsupported file format for semantic indexing: "${sourceExtension || 'unknown'}".`
+        );
+      }
 
       if (!extractedText || extractedText.length < 15) {
         throw new Error(
-          'Could not extract readable text from this file (it may be a scanned image-only PDF without embedded text).'
+          'Could not extract readable text from this file. For PDFs, make sure it contains selectable text rather than scanned images.'
         );
       }
 

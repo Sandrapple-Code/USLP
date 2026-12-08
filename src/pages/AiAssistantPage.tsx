@@ -4,6 +4,7 @@ import {
   BookOpen,
   Bot,
   FileText,
+  Search,
   Send,
   Sparkles,
   Trash2,
@@ -11,7 +12,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../services/apiClient';
-import type { ChatHistoryMessage } from '../types/platform';
+import type { ChatHistoryMessage, SemanticSearchHit } from '../types/platform';
 import {
   Button,
   Card,
@@ -20,6 +21,7 @@ import {
   SelectField,
   StatusText,
 } from '../components/ui/Primitives';
+import { SemanticSearchPanel } from '../components/search/SemanticSearchPanel';
 
 const QUICK_PROMPTS = [
   'Summarize my current attendance and flag any subject below 75%.',
@@ -38,6 +40,7 @@ export function AiAssistantPage() {
     'all' | 'lecture_transcript' | 'lms_material' | 'pyq_paper' | 'academic_document'
   >('all');
   const [sending, setSending] = useState(false);
+  const [mode, setMode] = useState<'chat' | 'search'>('chat');
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
   const loadHistory = useCallback(async () => {
@@ -101,21 +104,66 @@ export function AiAssistantPage() {
     }
   };
 
+  const handleAskFromHit = (hit: SemanticSearchHit) => {
+    setMode('chat');
+    if (hit.subjectId) setSubjectId(hit.subjectId);
+    setInput(
+      `Explain "${hit.topic}" from ${hit.sourceFilename}${hit.timestampLabel ? ` around ${hit.timestampLabel}` : ''}.`
+    );
+  };
+
   return (
     <div className="space-y-6">
       <PageHeader
         kicker="MIT Manipal · Academic Support"
         title="AI Study Assistant"
-        subtitle="Ask questions about your attendance, marks, and semester progress, or explore concepts across your course materials, recorded lectures, and past question papers."
+        subtitle="Ask questions about your attendance, marks, and semester progress, or run semantic vector search across your course materials, recorded lectures, and past question papers."
         actions={
-          messages.length > 0 && (
-            <Button variant="secondary" onClick={() => void clearHistory()}>
-              <Trash2 className="w-4 h-4 text-[#C0453A]" />
-              <span>Clear History</span>
-            </Button>
-          )
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#EFE6D8] border border-[#E8DFCF]">
+              <button
+                type="button"
+                onClick={() => setMode('chat')}
+                className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
+                  mode === 'chat'
+                    ? 'bg-[#FFFCF7] text-[#303030] shadow-xs'
+                    : 'text-[#6B6358] hover:text-[#303030]'
+                }`}
+              >
+                <Bot className="w-3.5 h-3.5 text-[#C96B25]" />
+                <span>AI Chat</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setMode('search')}
+                className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
+                  mode === 'search'
+                    ? 'bg-[#FFFCF7] text-[#303030] shadow-xs'
+                    : 'text-[#6B6358] hover:text-[#303030]'
+                }`}
+              >
+                <Search className="w-3.5 h-3.5 text-[#C96B25]" />
+                <span>Semantic Search</span>
+              </button>
+            </div>
+
+            {mode === 'chat' && messages.length > 0 && (
+              <Button variant="secondary" onClick={() => void clearHistory()}>
+                <Trash2 className="w-4 h-4 text-[#C0453A]" />
+                <span>Clear History</span>
+              </Button>
+            )}
+          </div>
         }
       />
+
+      {mode === 'search' ? (
+        <SemanticSearchPanel
+          defaultSubjectId={subjectId}
+          onAskAi={handleAskFromHit}
+        />
+      ) : (
+        <>
 
       {/* Retrieval Scope Controls */}
       <Card className="p-4">
@@ -320,6 +368,8 @@ export function AiAssistantPage() {
           </Button>
         </form>
       </Card>
+        </>
+      )}
     </div>
   );
 }

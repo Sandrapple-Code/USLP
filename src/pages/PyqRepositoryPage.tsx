@@ -12,6 +12,7 @@ import {
   SelectField,
 } from '../components/ui/Primitives';
 import { FileUploadZone } from '../components/ui/FileUploadZone';
+import { SemanticSearchPanel } from '../components/search/SemanticSearchPanel';
 
 interface PyqRow {
   id: string;
@@ -197,6 +198,15 @@ export function PyqRepositoryPage() {
           </SelectField>
         </div>
       </Card>
+
+      {/* Semantic PYQ Question Search */}
+      <SemanticSearchPanel
+        defaultCategory="pyq_paper"
+        hideCategoryFilter
+        compact
+        title="Semantic PYQ Question Search"
+        placeholder="Search past exam papers by topic or concept (e.g. 'CPU scheduling turnaround time')..."
+      />
 
       {/* PYQ Cards */}
       {filtered.length === 0 ? (

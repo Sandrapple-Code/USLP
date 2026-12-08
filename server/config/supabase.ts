@@ -78,7 +78,7 @@ export async function checkDatabaseReadiness(): Promise<DatabaseReadiness> {
         hasAdminAccount: false,
         storageReady: false,
         error: missingTable
-          ? 'Database tables not found. Please execute migrations 001_initial_schema.sql and 002_rls_policies.sql in Supabase SQL Editor.'
+          ? 'Database tables not found. Please execute migrations 001_initial_schema.sql, 002_rls_policies.sql, and 003_hybrid_semantic_search.sql in Supabase SQL Editor.'
           : error.message,
       };
     }

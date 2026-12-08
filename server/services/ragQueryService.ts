@@ -1,8 +1,9 @@
+import { Type } from '@google/genai';
 import { Annotation, END, START, StateGraph } from '@langchain/langgraph';
 import { getSupabaseAdmin } from '../config/supabase.ts';
-import { embedSingleQuery, GEMINI_CHAT_MODEL, getGeminiClient } from '../config/gemini.ts';
+import { GEMINI_CHAT_MODEL, getGeminiClient } from '../config/gemini.ts';
 import type { AuthenticatedUser } from '../middleware/auth.ts';
-import { formatSec } from './ragIngestionService.ts';
+import { semanticSearchChunks, type SemanticChunkHit } from './semanticSearchService.ts';
 
 export interface RagCitation {
   documentId: string;
@@ -17,110 +18,91 @@ export interface RagCitation {
   snippet: string;
 }
 
-interface RetrievedChunk {
-  id: string;
-  document_id: string;
-  content: string;
-  document_type: string;
-  subject_id: string | null;
-  lecture_id: string | null;
-  topic: string | null;
-  source_filename: string;
-  timestamp_start_sec: number | null;
-  timestamp_end_sec: number | null;
-  metadata: Record<string, unknown> | null;
-  similarity: number;
-}
-
 const RagGraphState = Annotation.Root({
   question: Annotation<string>,
+  semanticQuery: Annotation<string>,
   history: Annotation<Array<{ role: 'user' | 'assistant'; content: string }>>,
   user: Annotation<AuthenticatedUser>,
   subjectId: Annotation<string | null>,
   documentCategory: Annotation<string | null>,
   intent: Annotation<'structured_db' | 'vector_rag' | 'hybrid'>,
   structuredContext: Annotation<string>,
-  retrievedChunks: Annotation<RetrievedChunk[]>,
+  retrievedChunks: Annotation<SemanticChunkHit[]>,
   citations: Annotation<RagCitation[]>,
   answer: Annotation<string>,
   usedDbContext: Annotation<boolean>,
 });
 
-const STRUCTURED_KEYWORDS = [
-  'attendance',
-  'present',
-  'absent',
-  'marks',
-  'internal',
-  'midsem',
-  'mid-sem',
-  'endsem',
-  'end-sem',
-  'quiz',
-  'sgpa',
-  'cgpa',
-  'gpa',
-  'grade',
-  'result',
-  'semester result',
-  'score',
-  'registration number',
-  'my profile',
-  'enrolled',
-  'my subjects',
-  'my performance',
-  'timetable',
-  'schedule',
-  'revision recommendation',
-  'weak subject',
-];
-
-const VECTOR_KEYWORDS = [
-  'explain',
-  'lecture',
-  'notes',
-  'pdf',
-  'pyq',
-  'previous year',
-  'question paper',
-  'summarize',
-  'summary',
-  'algorithm',
-  'theorem',
-  'formula',
-  'concept',
-  'rotation',
-  'deadlock',
-  'tcp',
-  'normalization',
-  'syllabus',
-  'professor',
-  'timestamp',
-  'module',
-  'how does',
-  'what is',
-  'define',
-  'compare',
-  'derive',
-];
-
 async function classifyIntentNode(state: typeof RagGraphState.State) {
-  const q = state.question.toLowerCase();
-  const wantsDb = STRUCTURED_KEYWORDS.some((kw) => q.includes(kw));
-  const wantsVector = VECTOR_KEYWORDS.some((kw) => q.includes(kw));
-
-  let intent: 'structured_db' | 'vector_rag' | 'hybrid' = 'vector_rag';
-  if (wantsDb && wantsVector) {
-    intent = 'hybrid';
-  } else if (wantsDb && state.user.role === 'student') {
-    intent = 'structured_db';
-  } else if (wantsDb) {
-    intent = 'hybrid';
-  } else {
-    intent = 'vector_rag';
+  const ai = getGeminiClient();
+  if (!ai) {
+    return {
+      intent: state.user.role === 'student' ? ('hybrid' as const) : ('vector_rag' as const),
+      semanticQuery: state.question,
+    };
   }
 
-  return { intent };
+  try {
+    const recentHistory = state.history
+      .slice(-4)
+      .map((m) => `${m.role.toUpperCase()}: ${m.content.slice(0, 300)}`)
+      .join('\n');
+
+    const prompt = [
+      'Classify the user query for an academic Hybrid-RAG system and produce a standalone semantic search query.',
+      `User role: ${state.user.role}`,
+      recentHistory ? `Recent conversation:\n${recentHistory}` : '',
+      `Current question: ${state.question}`,
+      '',
+      'Routing rules:',
+      '- "structured_db": ONLY pure personal student record lookups (my attendance, my marks, my SGPA/CGPA, my enrolled subjects, my profile) that do NOT ask about course concepts, lectures, notes, or PYQs.',
+      '- "vector_rag": Course concepts, lecture explanations, notes summaries, PYQ questions, or study material searches that do NOT ask about personal marks/attendance/grades.',
+      '- "hybrid": Questions that combine personal academic performance/attendance with course materials/revision/topics (e.g., "which lecture should I watch for my low quiz marks?", "how many classes did I miss and what topics were covered?"), or ambiguous questions.',
+      '- "semanticQuery": Rewrite the current question into a clear, self-contained semantic search query (resolving pronouns like "it" or "that topic" from recent conversation). Keep concise and concept-rich.',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const res = await ai.models.generateContent({
+      model: GEMINI_CHAT_MODEL,
+      contents: prompt,
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            intent: { type: Type.STRING },
+            semanticQuery: { type: Type.STRING },
+          },
+          required: ['intent', 'semanticQuery'],
+        },
+      },
+    });
+
+    const parsed = JSON.parse((res.text ?? '{}').trim()) as {
+      intent?: string;
+      semanticQuery?: string;
+    };
+
+    let intent: 'structured_db' | 'vector_rag' | 'hybrid' = 'hybrid';
+    if (parsed.intent === 'structured_db' && state.user.role === 'student') {
+      intent = 'structured_db';
+    } else if (parsed.intent === 'vector_rag') {
+      intent = 'vector_rag';
+    } else if (parsed.intent === 'hybrid') {
+      intent = 'hybrid';
+    } else if (state.user.role !== 'student') {
+      intent = 'vector_rag';
+    }
+
+    const semanticQuery = (parsed.semanticQuery ?? '').trim() || state.question;
+    return { intent, semanticQuery };
+  } catch {
+    return {
+      intent: state.user.role === 'student' ? ('hybrid' as const) : ('vector_rag' as const),
+      semanticQuery: state.question,
+    };
+  }
 }
 
 async function fetchStructuredAcademicDataNode(state: typeof RagGraphState.State) {
@@ -230,81 +212,34 @@ async function retrieveVectorChunksNode(state: typeof RagGraphState.State) {
     return { retrievedChunks: [], citations: [] };
   }
 
-  const admin = getSupabaseAdmin();
-  if (!admin) return { retrievedChunks: [], citations: [] };
-
-  // Determine authorized subject IDs strictly from backend user session
-  let allowedSubjectIds: string[] | null = null;
-  if (state.user.role === 'student') {
-    if (state.subjectId) {
-      // Allow PYQs across subjects or student's enrolled subject
-      allowedSubjectIds = state.user.enrolledSubjectIds.includes(state.subjectId)
-        ? [state.subjectId]
-        : state.user.enrolledSubjectIds.length > 0
-        ? state.user.enrolledSubjectIds
-        : [state.subjectId];
-    } else if (state.user.enrolledSubjectIds.length > 0) {
-      allowedSubjectIds = state.user.enrolledSubjectIds;
-    }
-  } else if (state.user.role === 'teacher') {
-    if (state.subjectId && state.user.assignedSubjectIds.includes(state.subjectId)) {
-      allowedSubjectIds = [state.subjectId];
-    } else if (state.user.assignedSubjectIds.length > 0) {
-      allowedSubjectIds = state.user.assignedSubjectIds;
-    }
-  } else if (state.subjectId) {
-    allowedSubjectIds = [state.subjectId];
-  }
-
   const filterDocTypes =
     state.documentCategory && state.documentCategory !== 'all'
       ? [state.documentCategory]
       : null;
 
-  const queryEmbedding = await embedSingleQuery(state.question);
-  const { data: chunks, error } = await admin.rpc('match_document_chunks', {
-    query_embedding: `[${queryEmbedding.join(',')}]`,
-    match_threshold: 0.32,
-    match_count: 8,
-    filter_subject_ids: allowedSubjectIds,
-    filter_doc_types: filterDocTypes,
-    filter_semester_id: null,
+  const { hits } = await semanticSearchChunks({
+    user: state.user,
+    query: state.semanticQuery || state.question,
+    subjectId: state.subjectId,
+    documentTypes: filterDocTypes,
+    matchThreshold: 0.28,
+    matchCount: 8,
   });
 
-  if (error) {
-    throw new Error(`Vector retrieval failed: ${error.message}`);
-  }
-
-  const retrieved = (chunks ?? []) as RetrievedChunk[];
-
-  // Enrich lecture titles for chunks linked to recorded lectures
-  const lectureIds = Array.from(
-    new Set(retrieved.map((c) => c.lecture_id).filter((id): id is string => Boolean(id)))
-  );
-  const lectureTitleMap = new Map<string, string>();
-  if (lectureIds.length > 0) {
-    const { data: lecRows } = await admin
-      .from('lectures')
-      .select('id, title')
-      .in('id', lectureIds);
-    (lecRows ?? []).forEach((l) => lectureTitleMap.set(l.id, l.title));
-  }
-
-  const citations: RagCitation[] = retrieved.map((c) => ({
-    documentId: c.document_id,
-    sourceFilename: c.source_filename,
-    documentType: c.document_type,
-    topic: c.topic ?? (typeof c.metadata?.document_title === 'string' ? c.metadata.document_title : c.source_filename),
-    lectureId: c.lecture_id,
-    lectureTitle: c.lecture_id ? lectureTitleMap.get(c.lecture_id) ?? null : null,
-    timestampSec: c.timestamp_start_sec,
-    timestampLabel:
-      c.timestamp_start_sec !== null ? formatSec(c.timestamp_start_sec) : null,
-    similarity: Number(c.similarity.toFixed(3)),
-    snippet: c.content.slice(0, 220),
+  const citations: RagCitation[] = hits.map((h) => ({
+    documentId: h.documentId,
+    sourceFilename: h.sourceFilename,
+    documentType: h.documentType,
+    topic: h.topic,
+    lectureId: h.lectureId,
+    lectureTitle: h.lectureTitle,
+    timestampSec: h.timestampSec,
+    timestampLabel: h.timestampLabel,
+    similarity: h.similarity,
+    snippet: h.snippet,
   }));
 
-  return { retrievedChunks: retrieved, citations };
+  return { retrievedChunks: hits, citations };
 }
 
 async function generateGroundedResponseNode(state: typeof RagGraphState.State) {
@@ -317,10 +252,10 @@ async function generateGroundedResponseNode(state: typeof RagGraphState.State) {
     state.retrievedChunks.length > 0
       ? state.retrievedChunks
           .map((c, idx) => {
-            const cit = state.citations[idx];
-            const tsInfo = cit?.timestampLabel ? ` | Timestamp: ${cit.timestampLabel}` : '';
-            const lecInfo = cit?.lectureTitle ? ` | Lecture: ${cit.lectureTitle}` : '';
-            return `[SOURCE ${idx + 1}] File: ${c.source_filename} | Type: ${c.document_type}${lecInfo}${tsInfo} | Similarity: ${(c.similarity * 100).toFixed(0)}%\n${c.content}`;
+            const tsInfo = c.timestampLabel ? ` | Timestamp: ${c.timestampLabel}` : '';
+            const lecInfo = c.lectureTitle ? ` | Lecture: ${c.lectureTitle}` : '';
+            const subInfo = c.subjectCode ? ` | Subject: ${c.subjectCode}` : '';
+            return `[SOURCE ${idx + 1}] File: ${c.sourceFilename} | Type: ${c.documentType}${subInfo}${lecInfo}${tsInfo} | Similarity: ${(c.similarity * 100).toFixed(0)}% (${c.matchSource})\n${c.content}`;
           })
           .join('\n\n---\n\n')
       : 'NO MATCHING INDEXED DOCUMENTS WERE RETRIEVED FROM PGVECTOR.';
@@ -388,6 +323,7 @@ export async function runHybridRagQuery(params: {
 }> {
   const result = await hybridRagGraph.invoke({
     question: params.question,
+    semanticQuery: params.question,
     history: params.history,
     user: params.user,
     subjectId: params.subjectId ?? null,
