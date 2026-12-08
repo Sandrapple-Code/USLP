@@ -73,6 +73,15 @@ export async function checkDatabaseReadiness(): Promise<DatabaseReadiness> {
         error.message.toLowerCase().includes('does not exist') ||
         error.code === '42P01' ||
         error.code === 'PGRST205';
+      const databaseError =
+        [
+          error.message && `message: ${error.message}`,
+          error.code && `code: ${error.code}`,
+          error.details && `details: ${error.details}`,
+          error.hint && `hint: ${error.hint}`,
+        ]
+          .filter(Boolean)
+          .join('; ') || 'Supabase returned a database error without details.';
       return {
         connected: !error.message.toLowerCase().includes('fetch failed'),
         schemaReady: false,
@@ -80,7 +89,7 @@ export async function checkDatabaseReadiness(): Promise<DatabaseReadiness> {
         storageReady: false,
         error: missingTable
           ? 'Database tables not found. Please execute migrations 001_initial_schema.sql, 002_rls_policies.sql, and 003_hybrid_semantic_search.sql in Supabase SQL Editor.'
-          : error.message,
+          : databaseError,
       };
     }
 
