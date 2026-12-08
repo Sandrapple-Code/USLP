@@ -1,19 +1,12 @@
 import React, { useEffect } from 'react';
 import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
-import { useAcademic } from '../../context/AcademicContext';
+import { useAuth } from '../../context/AuthContext';
 
 export const OFFICIAL_MAHE_FULL_LOGO = '/assets/aistudio/image_b07a254b.png';
 export const OFFICIAL_MAHE_CREST_LOGO = '/assets/aistudio/image_2910e287.png';
 
 export function MitLogo({ collapsed = false }: { collapsed?: boolean }) {
-  const { customLogoUrl } = useAcademic();
-
-  const src = customLogoUrl
-    ? customLogoUrl
-    : collapsed
-    ? OFFICIAL_MAHE_CREST_LOGO
-    : OFFICIAL_MAHE_FULL_LOGO;
-
+  const src = collapsed ? OFFICIAL_MAHE_CREST_LOGO : OFFICIAL_MAHE_FULL_LOGO;
   return (
     <div className="flex items-center min-w-0">
       <img
@@ -65,7 +58,7 @@ export function PageHeader({
             {kicker}
           </div>
         )}
-        <h1 className="text-[22px] sm:text-[26px] font-bold tracking-tight text-[#2B2B2B] leading-tight">
+        <h1 className="text-[22px] sm:text-[26px] font-bold tracking-tight text-[#303030] leading-tight">
           {title}
         </h1>
         <p className="mt-1 text-sm text-[#6B6358] max-w-2xl leading-relaxed">{subtitle}</p>
@@ -83,7 +76,6 @@ export function StatCard({
   status,
   progress,
   progressColor = '#E78733',
-  ring,
   action,
 }: {
   label: string;
@@ -93,7 +85,6 @@ export function StatCard({
   status?: React.ReactNode;
   progress?: number;
   progressColor?: string;
-  ring?: React.ReactNode;
   action?: React.ReactNode;
 }) {
   return (
@@ -102,7 +93,7 @@ export function StatCard({
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2.5">
             <span
-              className="w-8 h-8 rounded-xl bg-[#F7F1E7] border border-[#E8DFCF] text-[#C96B25] flex items-center justify-center shrink-0"
+              className="w-8 h-8 rounded-xl bg-[#F8DFCA]/65 border border-[#E8DFCF] text-[#C96B25] flex items-center justify-center shrink-0"
               aria-hidden="true"
             >
               {icon}
@@ -110,7 +101,7 @@ export function StatCard({
             <p className="text-xs font-semibold text-[#6B6358] truncate">{label}</p>
           </div>
           <div className="mt-3 flex items-baseline gap-2">
-            <p className="font-[Montserrat] text-[26px] font-bold text-[#2B2B2B] tabular-nums leading-none">
+            <p className="font-[Montserrat] text-[26px] font-bold text-[#303030] tabular-nums leading-none">
               {value}
             </p>
             {subtext && (
@@ -118,7 +109,6 @@ export function StatCard({
             )}
           </div>
         </div>
-        {ring && <div className="shrink-0">{ring}</div>}
       </div>
 
       <div className="space-y-2.5">
@@ -156,35 +146,10 @@ export function SectionHeader({
   return (
     <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-5">
       <div className="min-w-0">
-        <h2 className="text-[15px] font-bold text-[#2B2B2B] leading-snug">{title}</h2>
+        <h2 className="text-[15px] font-bold text-[#303030] leading-snug">{title}</h2>
         {subtitle && <p className="text-xs text-[#6B6358] mt-0.5">{subtitle}</p>}
       </div>
       {right && <div className="shrink-0 flex items-center gap-3">{right}</div>}
-    </div>
-  );
-}
-
-export function ChartLegend({
-  items,
-}: {
-  items: Array<{ label: string; color: string; dashed?: boolean }>;
-}) {
-  return (
-    <div className="flex flex-wrap items-center gap-3.5 text-xs text-[#6B6358]">
-      {items.map((item) => (
-        <span key={item.label} className="inline-flex items-center gap-1.5 whitespace-nowrap">
-          <span
-            className="inline-block w-2.5 h-2.5 rounded-[3px] shrink-0"
-            style={
-              item.dashed
-                ? { border: `1.5px dashed ${item.color}`, backgroundColor: 'transparent' }
-                : { backgroundColor: item.color }
-            }
-            aria-hidden="true"
-          />
-          <span>{item.label}</span>
-        </span>
-      ))}
     </div>
   );
 }
@@ -207,8 +172,8 @@ export function Button({
     primary:
       'bg-[#B95A16] text-[#FFFCF7] hover:bg-[#9E4A10] active:bg-[#893E0C] shadow-[0_1px_2px_rgba(43,43,43,0.14),inset_0_1px_0_rgba(255,255,255,0.14)]',
     secondary:
-      'bg-[#FFFCF7] text-[#2B2B2B] border border-[#DDD1BE] hover:bg-[#F5EDE1] hover:border-[#CBB89E] shadow-[0_1px_2px_rgba(43,43,43,0.03)]',
-    ghost: 'bg-transparent text-[#6B6358] hover:text-[#2B2B2B] hover:bg-[#EFE6D8]/70',
+      'bg-[#FFFCF7] text-[#303030] border border-[#DDD1BE] hover:bg-[#F5EDE1] hover:border-[#CBB89E] shadow-[0_1px_2px_rgba(43,43,43,0.03)]',
+    ghost: 'bg-transparent text-[#6B6358] hover:text-[#303030] hover:bg-[#EFE6D8]/70',
     danger: 'bg-[#C0453A] text-[#FFFCF7] hover:bg-[#A6382E]',
   };
 
@@ -247,59 +212,17 @@ export function StatusText({
   );
 }
 
-export function ProgressRing({
-  percentage,
-  size = 84,
-  strokeWidth = 7,
-  color = '#E78733',
-  label,
-  sublabel,
-}: {
-  percentage: number;
-  size?: number;
-  strokeWidth?: number;
-  color?: string;
-  label: string;
-  sublabel?: string;
-}) {
-  const clamped = Math.min(100, Math.max(0, percentage));
-  const radius = (size - strokeWidth) / 2;
-  const circumference = 2 * Math.PI * radius;
-  const offset = circumference - (clamped / 100) * circumference;
-
+export function SkeletonCard({ lines = 3 }: { lines?: number }) {
   return (
-    <div className="flex flex-col items-center justify-center shrink-0">
-      <div className="relative" style={{ width: size, height: size }}>
-        <svg width={size} height={size} className="-rotate-90" role="img" aria-label={`${label} ${clamped}%`}>
-          <circle
-            cx={size / 2}
-            cy={size / 2}
-            r={radius}
-            fill="none"
-            stroke="#EFE6D8"
-            strokeWidth={strokeWidth}
-          />
-          <circle
-            cx={size / 2}
-            cy={size / 2}
-            r={radius}
-            fill="none"
-            stroke={color}
-            strokeWidth={strokeWidth}
-            strokeLinecap="round"
-            strokeDasharray={circumference}
-            strokeDashoffset={offset}
-            className="transition-all duration-300"
-          />
-        </svg>
-        <div className="absolute inset-0 flex flex-col items-center justify-center">
-          <span className="font-[Montserrat] text-sm font-bold text-[#2B2B2B] tabular-nums">
-            {label}
-          </span>
-          {sublabel && <span className="text-[10px] font-medium text-[#6B6358]">{sublabel}</span>}
-        </div>
-      </div>
-    </div>
+    <Card className="p-6 space-y-3 animate-pulse">
+      <div className="h-4 w-1/3 rounded-lg bg-[#EFE6D8]" />
+      {Array.from({ length: lines }).map((_, idx) => (
+        <div
+          key={idx}
+          className={`h-3 rounded-lg bg-[#EFE6D8]/80 ${idx === lines - 1 ? 'w-2/3' : 'w-full'}`}
+        />
+      ))}
+    </Card>
   );
 }
 
@@ -344,7 +267,7 @@ export function Modal({
       >
         <div className="flex items-start justify-between gap-4 px-6 py-4 border-b border-[#E8DFCF] bg-[#FDF9F2]">
           <div className="min-w-0">
-            <h2 id="modal-title" className="text-[17px] font-bold text-[#2B2B2B]">
+            <h2 id="modal-title" className="text-[17px] font-bold text-[#303030]">
               {title}
             </h2>
             {subtitle && <p className="mt-0.5 text-xs text-[#6B6358]">{subtitle}</p>}
@@ -353,7 +276,7 @@ export function Modal({
             type="button"
             onClick={onClose}
             aria-label="Close dialog"
-            className="min-w-[44px] min-h-[44px] -mr-2 -mt-1 flex items-center justify-center rounded-xl text-[#6B6358] hover:text-[#2B2B2B] hover:bg-[#EFE6D8] transition-colors cursor-pointer"
+            className="min-w-[44px] min-h-[44px] -mr-2 -mt-1 flex items-center justify-center rounded-xl text-[#6B6358] hover:text-[#303030] hover:bg-[#EFE6D8] transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
@@ -372,12 +295,12 @@ export function InputField({
 }: React.InputHTMLAttributes<HTMLInputElement> & { label: string; id: string }) {
   return (
     <div className="flex flex-col gap-1.5">
-      <label htmlFor={id} className="text-xs font-semibold text-[#2B2B2B]">
+      <label htmlFor={id} className="text-xs font-semibold text-[#303030]">
         {label}
       </label>
       <input
         id={id}
-        className={`min-h-[44px] w-full rounded-xl bg-[#FFFCF7] border border-[#DDD1BE] px-3.5 text-sm text-[#2B2B2B] placeholder:text-[#6B6358]/75 focus:border-[#E78733] transition-colors ${className}`}
+        className={`min-h-[44px] w-full rounded-xl bg-[#FFFCF7] border border-[#DDD1BE] px-3.5 text-sm text-[#303030] placeholder:text-[#6B6358]/75 focus:border-[#E78733] transition-colors ${className}`}
         {...props}
       />
     </div>
@@ -393,12 +316,12 @@ export function SelectField({
 }: React.SelectHTMLAttributes<HTMLSelectElement> & { label: string; id: string }) {
   return (
     <div className="flex flex-col gap-1.5">
-      <label htmlFor={id} className="text-xs font-semibold text-[#2B2B2B]">
+      <label htmlFor={id} className="text-xs font-semibold text-[#303030]">
         {label}
       </label>
       <select
         id={id}
-        className={`min-h-[44px] w-full rounded-xl bg-[#FFFCF7] border border-[#DDD1BE] px-3.5 text-sm text-[#2B2B2B] focus:border-[#E78733] transition-colors ${className}`}
+        className={`min-h-[44px] w-full rounded-xl bg-[#FFFCF7] border border-[#DDD1BE] px-3.5 text-sm text-[#303030] focus:border-[#E78733] transition-colors ${className}`}
         {...props}
       >
         {children}
@@ -418,15 +341,15 @@ export function EmptyState({
 }) {
   return (
     <div className="py-12 px-6 text-center flex flex-col items-center justify-center">
-      <p className="font-[Montserrat] font-semibold text-base text-[#2B2B2B]">{title}</p>
-      <p className="mt-1.5 text-sm text-[#6B6358] max-w-md">{description}</p>
+      <p className="font-[Montserrat] font-semibold text-base text-[#303030]">{title}</p>
+      <p className="mt-1.5 text-sm text-[#6B6358] max-w-md leading-relaxed">{description}</p>
       {action && <div className="mt-5">{action}</div>}
     </div>
   );
 }
 
 export function ToastBanner() {
-  const { toast, dismissToast } = useAcademic();
+  const { toast, dismissToast } = useAuth();
   if (!toast) return null;
 
   const toneIcon =
@@ -447,12 +370,12 @@ export function ToastBanner() {
       className="fixed bottom-5 right-5 z-50 max-w-md bg-[#FFFCF7] border border-[#DDD1BE] rounded-2xl shadow-[0_18px_36px_-10px_rgba(43,43,43,0.22)] px-4 py-3 flex items-center gap-3"
     >
       {toneIcon}
-      <p className="text-sm font-medium text-[#2B2B2B]">{toast.message}</p>
+      <p className="text-sm font-medium text-[#303030]">{toast.message}</p>
       <button
         type="button"
         onClick={dismissToast}
         aria-label="Dismiss notification"
-        className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-[#6B6358] hover:text-[#2B2B2B] hover:bg-[#F2E9DB] cursor-pointer"
+        className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-[#6B6358] hover:text-[#303030] hover:bg-[#F2E9DB] cursor-pointer"
       >
         <X className="w-4 h-4" />
       </button>
