@@ -46,7 +46,6 @@ export interface DatabaseReadiness {
   schemaReady: boolean;
   hasAdminAccount: boolean;
   storageReady: boolean;
-  storageError?: string;
   error?: string;
 }
 
@@ -63,7 +62,7 @@ export async function checkDatabaseReadiness(): Promise<DatabaseReadiness> {
   }
 
   try {
-    const { count, error, status, statusText } = await admin
+    const { count, error } = await admin
       .from('profiles')
       .select('id', { count: 'exact', head: true })
       .eq('role', 'admin');
@@ -73,16 +72,6 @@ export async function checkDatabaseReadiness(): Promise<DatabaseReadiness> {
         error.message.toLowerCase().includes('does not exist') ||
         error.code === '42P01' ||
         error.code === 'PGRST205';
-      const databaseError =
-        [
-          status > 0 && `HTTP ${status}${statusText ? ` ${statusText}` : ''}`,
-          error.message && `message: ${error.message}`,
-          error.code && `code: ${error.code}`,
-          error.details && `details: ${error.details}`,
-          error.hint && `hint: ${error.hint}`,
-        ]
-          .filter(Boolean)
-          .join('; ') || 'Supabase returned a database error without details.';
       return {
         connected: !error.message.toLowerCase().includes('fetch failed'),
         schemaReady: false,
@@ -90,7 +79,7 @@ export async function checkDatabaseReadiness(): Promise<DatabaseReadiness> {
         storageReady: false,
         error: missingTable
           ? 'Database tables not found. Please execute migrations 001_initial_schema.sql, 002_rls_policies.sql, and 003_hybrid_semantic_search.sql in Supabase SQL Editor.'
-          : databaseError,
+          : error.message,
       };
     }
 
@@ -104,20 +93,13 @@ export async function checkDatabaseReadiness(): Promise<DatabaseReadiness> {
       'admission-docs',
       'student-submissions',
     ];
-    const missingBuckets = requiredBuckets.filter((id) => !bucketIds.has(id));
-    const storageReady = !bucketErr && missingBuckets.length === 0;
-    const storageError =
-      bucketErr?.message ||
-      (missingBuckets.length > 0
-        ? `Required storage buckets not found: ${missingBuckets.join(', ')}`
-        : undefined);
+    const storageReady = !bucketErr && requiredBuckets.every((id) => bucketIds.has(id));
 
     return {
       connected: true,
       schemaReady: true,
       hasAdminAccount: (count ?? 0) > 0,
       storageReady,
-      storageError,
     };
   } catch (err) {
     return {

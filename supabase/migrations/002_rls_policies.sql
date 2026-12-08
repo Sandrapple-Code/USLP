@@ -410,3 +410,8 @@ values
   ('admission-docs', 'admission-docs', false),
   ('student-submissions', 'student-submissions', false)
 on conflict (id) do nothing;
+
+-- The server-side service_role bypasses RLS but still needs SQL privileges.
+grant usage on schema public to service_role;
+grant all privileges on all tables in schema public to service_role;
+grant all privileges on all sequences in schema public to service_role;

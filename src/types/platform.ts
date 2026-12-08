@@ -40,7 +40,6 @@ export interface SystemStatusResponse {
     schemaReady: boolean;
     hasAdminAccount: boolean;
     storageReady: boolean;
-    storageError?: string;
     error?: string;
   };
 }
