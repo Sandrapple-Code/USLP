@@ -63,7 +63,7 @@ export async function checkDatabaseReadiness(): Promise<DatabaseReadiness> {
   }
 
   try {
-    const { count, error } = await admin
+    const { count, error, status, statusText } = await admin
       .from('profiles')
       .select('id', { count: 'exact', head: true })
       .eq('role', 'admin');
@@ -75,6 +75,7 @@ export async function checkDatabaseReadiness(): Promise<DatabaseReadiness> {
         error.code === 'PGRST205';
       const databaseError =
         [
+          status > 0 && `HTTP ${status}${statusText ? ` ${statusText}` : ''}`,
           error.message && `message: ${error.message}`,
           error.code && `code: ${error.code}`,
           error.details && `details: ${error.details}`,
