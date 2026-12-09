@@ -37,12 +37,10 @@ export function LoginPage({ onBackHome }: LoginPageProps) {
   const [employeeId, setEmployeeId] = useState('ADMIN-MIT-001');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    setSuccess(null);
     setSubmitting(true);
     try {
       if (mode === 'bootstrap') {
@@ -53,16 +51,11 @@ export function LoginPage({ onBackHome }: LoginPageProps) {
           employeeId: employeeId.trim() || undefined,
         });
       } else if (mode === 'signup') {
-        const result = await registerStudent({
+        await registerStudent({
           fullName: fullName.trim(),
           email: email.trim(),
           password,
         });
-        if (result.confirmationRequired) {
-          setSuccess(result.message ?? 'Check your email for a confirmation link, then sign in.');
-          setMode('login');
-          setPassword('');
-        }
       } else {
         await login(email.trim(), password);
       }
@@ -217,7 +210,6 @@ export function LoginPage({ onBackHome }: LoginPageProps) {
                   type="button"
                   onClick={() => {
                     setError(null);
-                    setSuccess(null);
                     setMode((current) => (current === 'signup' ? 'login' : 'signup'));
                   }}
                   className="text-xs font-semibold text-[#B95A16] hover:underline cursor-pointer shrink-0"
@@ -230,7 +222,6 @@ export function LoginPage({ onBackHome }: LoginPageProps) {
                   type="button"
                   onClick={() => {
                     setError(null);
-                    setSuccess(null);
                     setMode('bootstrap');
                   }}
                   className="text-xs font-semibold text-[#6B6358] hover:underline cursor-pointer shrink-0"
@@ -288,17 +279,9 @@ export function LoginPage({ onBackHome }: LoginPageProps) {
 
               {mode === 'signup' && (
                 <p className="text-[11px] text-[#6B6358]">
-                  If email confirmation is enabled, verify your address before signing in.
+                  No confirmation email is sent. Check your email address carefully so you can
+                  recover your account later.
                 </p>
-              )}
-
-              {success && (
-                <div
-                  role="status"
-                  className="rounded-xl bg-[#EAF4EC] border border-[#A9D0B1] px-4 py-3 text-xs text-[#285C36]"
-                >
-                  {success}
-                </div>
               )}
 
               {error && (

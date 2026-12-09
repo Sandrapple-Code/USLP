@@ -60,10 +60,7 @@ interface AuthContextValue {
   refreshStructure: () => Promise<void>;
 
   login: (email: string, password: string) => Promise<void>;
-  registerStudent: (input: { fullName: string; email: string; password: string }) => Promise<{
-    confirmationRequired: boolean;
-    message?: string;
-  }>;
+  registerStudent: (input: { fullName: string; email: string; password: string }) => Promise<void>;
   bootstrapAdmin: (input: {
     fullName: string;
     email: string;
@@ -168,27 +165,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const registerStudent = useCallback(
     async (input: { fullName: string; email: string; password: string }) => {
-      const data = await apiRequest<{
-        confirmationRequired: boolean;
-        message?: string;
-        accessToken?: string;
-        user?: PlatformUser;
-      }>('/api/auth/signup', {
+      const data = await apiRequest<{ accessToken: string; user: PlatformUser }>('/api/auth/signup', {
         method: 'POST',
         body: input,
       });
 
-      if (data.accessToken && data.user) {
-        setApiAccessToken(data.accessToken);
-        setUser(data.user);
-        setActiveRoute('dashboard');
-        showToast(`Welcome, ${data.user.fullName}. Your student account is ready.`);
-      }
-
-      return {
-        confirmationRequired: data.confirmationRequired,
-        message: data.message,
-      };
+      setApiAccessToken(data.accessToken);
+      setUser(data.user);
+      setActiveRoute('dashboard');
+      showToast(`Welcome, ${data.user.fullName}. Your student account is ready.`);
     },
     [showToast]
   );

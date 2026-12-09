@@ -1,10 +1,19 @@
 import express from 'express';
+import { rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
 import { getSupabaseAdmin, getSupabaseAuthClient } from '../config/supabase.ts';
 import { type AuthedRequest, requireAuth, requireSupabase } from '../middleware/auth.ts';
 import { logAuditEvent } from '../services/auditService.ts';
 
 export const authRouter = express.Router();
+
+const signupRateLimit = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  message: { error: 'Too many account creation attempts. Please try again later.' },
+});
 
 const bootstrapSchema = z.object({
   fullName: z.string().min(2).max(120),
@@ -144,7 +153,7 @@ authRouter.post('/bootstrap-admin', requireSupabase, async (req, res) => {
   }
 });
 
-authRouter.post('/signup', requireSupabase, async (req, res) => {
+authRouter.post('/signup', signupRateLimit, requireSupabase, async (req, res) => {
   const parsed = studentSignupSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({
@@ -159,29 +168,22 @@ authRouter.post('/signup', requireSupabase, async (req, res) => {
   const email = parsed.data.email.trim().toLowerCase();
 
   try {
-    const { data: signupData, error: signupError } = await authClient.auth.signUp({
+    const { data: createdAuth, error: createError } = await admin.auth.admin.createUser({
       email,
       password: parsed.data.password,
-      options: { data: { full_name: fullName } },
+      email_confirm: true,
+      user_metadata: { full_name: fullName },
     });
 
-    if (signupError || !signupData.user) {
+    if (createError || !createdAuth.user) {
       res.status(400).json({
         error: 'Unable to create an account. If this email is already registered, sign in instead.',
       });
       return;
     }
 
-    if (!signupData.user.identities || signupData.user.identities.length === 0) {
-      res.status(202).json({
-        confirmationRequired: true,
-        message: 'If this email can be registered, check your inbox for the confirmation link, then sign in.',
-      });
-      return;
-    }
-
     const { error: profileError } = await admin.from('profiles').insert({
-      id: signupData.user.id,
+      id: createdAuth.user.id,
       email,
       full_name: fullName,
       role: 'student',
@@ -189,10 +191,10 @@ authRouter.post('/signup', requireSupabase, async (req, res) => {
     });
 
     if (profileError) {
-      const { error: cleanupError } = await admin.auth.admin.deleteUser(signupData.user.id);
+      const { error: cleanupError } = await admin.auth.admin.deleteUser(createdAuth.user.id);
       if (cleanupError) {
         res.status(500).json({
-          error: `Account profile creation failed and the pending Auth account could not be rolled back: ${cleanupError.message}`,
+          error: `Account profile creation failed and the Auth account could not be removed: ${cleanupError.message}`,
         });
         return;
       }
@@ -200,19 +202,22 @@ authRouter.post('/signup', requireSupabase, async (req, res) => {
       return;
     }
 
-    if (!signupData.session) {
-      res.status(201).json({
-        confirmationRequired: true,
-        message: 'Account created. Check your email for a confirmation link, then sign in.',
+    const { data: signInData, error: signInError } = await authClient.auth.signInWithPassword({
+      email,
+      password: parsed.data.password,
+    });
+
+    if (signInError || !signInData.session) {
+      res.status(500).json({
+        error: 'Your account was created, but automatic sign-in failed. Please sign in with your new credentials.',
       });
       return;
     }
 
     res.status(201).json({
-      confirmationRequired: false,
-      accessToken: signupData.session.access_token,
+      accessToken: signInData.session.access_token,
       user: {
-        id: signupData.user.id,
+        id: createdAuth.user.id,
         email,
         fullName,
         role: 'student',
