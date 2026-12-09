@@ -7,6 +7,7 @@ import {
   Eye,
   FileSpreadsheet,
   FileUp,
+  KeyRound,
   Plus,
   RefreshCw,
   Search,
@@ -50,6 +51,39 @@ interface StudentRow {
   academic_years?: { name: string } | null;
   semesters?: { name: string; number: number } | null;
   sections?: { name: string } | null;
+}
+
+interface StudentCredential {
+  registrationNumber: string;
+  fullName: string;
+  email: string;
+  temporaryPassword: string;
+}
+
+function csvCell(value: string): string {
+  const safeValue = /^[=+\-@]/.test(value) ? `'${value}` : value;
+  return `"${safeValue.replace(/"/g, '""')}"`;
+}
+
+function downloadStudentCredentialsCsv(credentials: StudentCredential[]) {
+  const rows = [
+    ['registration_number', 'full_name', 'email', 'temporary_password'],
+    ...credentials.map((credential) => [
+      credential.registrationNumber,
+      credential.fullName,
+      credential.email,
+      credential.temporaryPassword,
+    ]),
+  ];
+  const csv = rows.map((row) => row.map(csvCell).join(',')).join('\r\n');
+  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `student-credentials-${new Date().toISOString().slice(0, 10)}.csv`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 interface StudentProfileDetail {
@@ -123,13 +157,13 @@ export function AdminStudentsPage() {
   const [promoteOpen, setPromoteOpen] = useState(false);
   const [detailData, setDetailData] = useState<StudentProfileDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [provisionedCredentials, setProvisionedCredentials] = useState<StudentCredential[]>([]);
 
   // Create student form
   const [form, setForm] = useState({
     registrationNumber: '',
     fullName: '',
     email: '',
-    password: '',
     fatherName: '',
     motherName: '',
     dateOfBirth: '',
@@ -147,7 +181,6 @@ export function AdminStudentsPage() {
   // Bulk import state
   const [bulkFile, setBulkFile] = useState<File | null>(null);
   const [bulkPreview, setBulkPreview] = useState<BulkStudentPreview | null>(null);
-  const [bulkPassword, setBulkPassword] = useState('');
   const [bulkYearId, setBulkYearId] = useState('');
   const [bulkSemesterId, setBulkSemesterId] = useState('');
   const [bulkSectionId, setBulkSectionId] = useState('');
@@ -207,7 +240,7 @@ export function AdminStudentsPage() {
     e.preventDefault();
     setSaving(true);
     try {
-      await apiRequest('/api/admin/students', {
+      const result = await apiRequest<{ student: StudentRow; temporaryPassword: string }>('/api/admin/students', {
         method: 'POST',
         body: {
           ...form,
@@ -224,7 +257,6 @@ export function AdminStudentsPage() {
         registrationNumber: '',
         fullName: '',
         email: '',
-        password: '',
         fatherName: '',
         motherName: '',
         dateOfBirth: '',
@@ -237,6 +269,12 @@ export function AdminStudentsPage() {
         semesterId: '',
         sectionId: '',
       });
+      setProvisionedCredentials([{
+        registrationNumber: result.student.registration_number,
+        fullName: result.student.full_name,
+        email: result.student.email,
+        temporaryPassword: result.temporaryPassword,
+      }]);
       await loadStudents();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to create student.', 'error');
@@ -287,6 +325,27 @@ export function AdminStudentsPage() {
       showToast(err instanceof Error ? err.message : 'Unable to load student profile.', 'error');
     } finally {
       setDetailLoading(false);
+    }
+  };
+
+  const handleResetStudentPassword = async () => {
+    if (!detailData || !window.confirm(`Generate a new password for ${detailData.student.full_name}? Their current password will stop working.`)) {
+      return;
+    }
+
+    setSaving(true);
+    try {
+      const result = await apiRequest<{
+        student: Pick<StudentCredential, 'registrationNumber' | 'fullName' | 'email'>;
+        temporaryPassword: string;
+      }>(`/api/admin/students/${detailData.student.id}/reset-password`, { method: 'POST' });
+      setDetailData(null);
+      setProvisionedCredentials([{ ...result.student, temporaryPassword: result.temporaryPassword }]);
+      showToast('Password reset. Share the temporary password securely.', 'warning');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Password reset failed.', 'error');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -402,10 +461,6 @@ export function AdminStudentsPage() {
 
   const handleBulkCommit = async () => {
     if (!bulkPreview) return;
-    if (bulkPassword.length < 8) {
-      showToast('Enter a temporary initial password (at least 8 characters).', 'warning');
-      return;
-    }
     setBulkBusy(true);
     try {
       const res = await apiRequest<{
@@ -413,6 +468,7 @@ export function AdminStudentsPage() {
         updatedCount: number;
         skippedCount: number;
         failures: Array<{ rowNumber: number; registrationNumber: string; error: string }>;
+        credentials: StudentCredential[];
       }>('/api/admin/students/bulk-commit', {
         method: 'POST',
         body: {
@@ -420,7 +476,6 @@ export function AdminStudentsPage() {
           academicYearId: bulkYearId || null,
           semesterId: bulkSemesterId || null,
           sectionId: bulkSectionId || null,
-          defaultPassword: bulkPassword,
           updateExisting,
         },
       });
@@ -431,7 +486,9 @@ export function AdminStudentsPage() {
       setBulkOpen(false);
       setBulkFile(null);
       setBulkPreview(null);
-      setBulkPassword('');
+      if (res.credentials.length > 0) {
+        setProvisionedCredentials(res.credentials);
+      }
       await loadStudents();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Bulk commit failed.', 'error');
@@ -672,7 +729,7 @@ export function AdminStudentsPage() {
         open={createOpen}
         onClose={() => setCreateOpen(false)}
         title="Register New Student"
-        subtitle="Creates a student portal login, institutional academic profile, and auto-enrolls semester subjects."
+        subtitle="Creates a student portal login, institutional academic profile, and a one-time temporary password."
       >
         <form onSubmit={handleCreateStudent} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -701,16 +758,9 @@ export function AdminStudentsPage() {
               onChange={(e) => setForm({ ...form, email: e.target.value })}
               required
             />
-            <InputField
-              id="new-pass"
-              label="Initial Login Password"
-              type="password"
-              minLength={8}
-              placeholder="Min 8 characters"
-              value={form.password}
-              onChange={(e) => setForm({ ...form, password: e.target.value })}
-              required
-            />
+            <p className="sm:col-span-2 text-xs text-[#6B6358]">
+              A unique temporary password will be generated and shown once after creation.
+            </p>
             <InputField
               id="new-branch"
               label="Branch / Program"
@@ -819,7 +869,7 @@ export function AdminStudentsPage() {
         onClose={() => setBulkOpen(false)}
         maxWidth="max-w-4xl"
         title="Bulk Student Import (CSV / Excel)"
-        subtitle="Expected columns: registration_number, full_name, email, branch, father_name, mother_name, date_of_birth, phone, address, admission_year."
+        subtitle="Each newly created student gets a unique temporary password, shown once after import."
       >
         <div className="space-y-5">
           <FileUploadZone
@@ -883,16 +933,7 @@ export function AdminStudentsPage() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                <InputField
-                  id="bulk-temp-pass"
-                  label="Temporary Initial Password"
-                  type="password"
-                  minLength={8}
-                  placeholder="Min 8 chars"
-                  value={bulkPassword}
-                  onChange={(e) => setBulkPassword(e.target.value)}
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                 <SelectField
                   id="bulk-ay"
                   label="Assign Academic Year"
@@ -1074,14 +1115,25 @@ export function AdminStudentsPage() {
           <div className="space-y-6">
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-sm font-bold text-[#303030]">Personal &amp; Academic Details</h3>
-              <Button
-                variant="secondary"
-                className="min-h-[36px] text-xs"
-                onClick={() => setEditingProfile((v) => !v)}
-              >
-                <Edit3 className="w-3.5 h-3.5" />
-                <span>{editingProfile ? 'Cancel Edit' : 'Edit Profile'}</span>
-              </Button>
+              <div className="flex flex-wrap justify-end gap-2">
+                <Button
+                  variant="secondary"
+                  className="min-h-[36px] text-xs"
+                  onClick={() => void handleResetStudentPassword()}
+                  disabled={saving}
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>Generate New Password</span>
+                </Button>
+                <Button
+                  variant="secondary"
+                  className="min-h-[36px] text-xs"
+                  onClick={() => setEditingProfile((v) => !v)}
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                  <span>{editingProfile ? 'Cancel Edit' : 'Edit Profile'}</span>
+                </Button>
+              </div>
             </div>
 
             {editingProfile ? (
@@ -1343,6 +1395,52 @@ export function AdminStudentsPage() {
             </div>
           </div>
         )}
+      </Modal>
+
+      <Modal
+        open={provisionedCredentials.length > 0}
+        onClose={() => setProvisionedCredentials([])}
+        maxWidth="max-w-3xl"
+        title="Temporary Student Login Credentials"
+        subtitle="Passwords are shown once and are not stored by the application. Share them with students through a secure channel."
+      >
+        <div className="space-y-4">
+          <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900">
+            Download or securely record these credentials before closing. You can generate a new password later, but the original cannot be recovered.
+          </div>
+          <div className="max-h-72 overflow-auto rounded-xl border border-[#E8DFCF]">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead className="sticky top-0 bg-[#FDF9F2] text-[#6B6358]">
+                <tr>
+                  <th className="p-2">Registration Number</th>
+                  <th className="p-2">Name</th>
+                  <th className="p-2">Email</th>
+                  <th className="p-2">Temporary Password</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#EFE6D8]">
+                {provisionedCredentials.map((credential) => (
+                  <tr key={`${credential.registrationNumber}-${credential.email}`}>
+                    <td className="p-2">{credential.registrationNumber}</td>
+                    <td className="p-2">{credential.fullName}</td>
+                    <td className="p-2">{credential.email}</td>
+                    <td className="break-all p-2 font-mono">{credential.temporaryPassword}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button
+              variant="secondary"
+              onClick={() => downloadStudentCredentialsCsv(provisionedCredentials)}
+            >
+              <Download className="h-4 w-4" />
+              <span>Download Credentials CSV</span>
+            </Button>
+            <Button onClick={() => setProvisionedCredentials([])}>Done</Button>
+          </div>
+        </div>
       </Modal>
     </div>
   );

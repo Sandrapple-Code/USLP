@@ -1,4 +1,5 @@
 import express from 'express';
+import { randomInt } from 'node:crypto';
 import { z } from 'zod';
 import { getSupabaseAdmin } from '../config/supabase.ts';
 import { type AuthedRequest, requireAuth, requireRole } from '../middleware/auth.ts';
@@ -8,6 +9,29 @@ import { previewStudentImport, type ParsedStudentRow } from '../services/bulkImp
 import { createSignedStorageUrl, uploadToSupabaseStorage } from '../services/storageService.ts';
 
 export const adminRouter = express.Router();
+
+const passwordCharacterSets = [
+  'ABCDEFGHJKLMNPQRSTUVWXYZ',
+  'abcdefghijkmnopqrstuvwxyz',
+  '23456789',
+  '!#$%&*?',
+];
+
+function generateTemporaryStudentPassword(): string {
+  const characters = passwordCharacterSets.map((set) => set[randomInt(set.length)]);
+  const allCharacters = passwordCharacterSets.join('');
+
+  while (characters.length < 24) {
+    characters.push(allCharacters[randomInt(allCharacters.length)]);
+  }
+
+  for (let i = characters.length - 1; i > 0; i--) {
+    const swapIndex = randomInt(i + 1);
+    [characters[i], characters[swapIndex]] = [characters[swapIndex], characters[i]];
+  }
+
+  return characters.join('');
+}
 
 // ============================================================================
 // SHARED AUTHENTICATED ACADEMIC LOOKUPS (Years, Semesters, Sections, Subjects)
@@ -457,7 +481,6 @@ const createStudentSchema = z.object({
   registrationNumber: z.string().min(3).max(40),
   fullName: z.string().min(2).max(120),
   email: z.string().email(),
-  password: z.string().min(8).max(128),
   fatherName: z.string().max(120).optional(),
   motherName: z.string().max(120).optional(),
   dateOfBirth: z.string().optional(),
@@ -498,9 +521,10 @@ adminRouter.post('/students', requireAuth, requireRole('admin'), async (req: Aut
       return;
     }
 
+    const temporaryPassword = generateTemporaryStudentPassword();
     const { data: authUser, error: authErr } = await admin.auth.admin.createUser({
       email,
-      password: d.password,
+      password: temporaryPassword,
       email_confirm: true,
       user_metadata: { full_name: d.fullName.trim(), registration_number: regNo },
     });
@@ -585,11 +609,66 @@ adminRouter.post('/students', requireAuth, requireRole('admin'), async (req: Aut
       newValues: { registration_number: regNo, email, branch: student.branch },
     });
 
-    res.status(201).json({ student });
+    res.status(201).json({ student, temporaryPassword });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to create student.' });
   }
 });
+
+adminRouter.post(
+  '/students/:id/reset-password',
+  requireAuth,
+  requireRole('admin'),
+  async (req: AuthedRequest, res) => {
+    try {
+      const admin = getSupabaseAdmin()!;
+      const { data: student, error: studentErr } = await admin
+        .from('students')
+        .select('id, profile_id, registration_number, full_name, email')
+        .eq('id', req.params.id)
+        .single();
+
+      if (studentErr || !student) {
+        res.status(404).json({ error: 'Student not found.' });
+        return;
+      }
+      if (!student.profile_id) {
+        res.status(409).json({ error: 'This student has no linked login account.' });
+        return;
+      }
+
+      const temporaryPassword = generateTemporaryStudentPassword();
+      const { error: updateErr } = await admin.auth.admin.updateUserById(student.profile_id, {
+        password: temporaryPassword,
+      });
+
+      if (updateErr) {
+        res.status(400).json({ error: updateErr.message });
+        return;
+      }
+
+      await logAuditEvent({
+        actor: req.user,
+        action: 'RESET_STUDENT_PASSWORD',
+        entityType: 'student',
+        entityId: student.id,
+        summary: `Generated a new temporary password for ${student.full_name} (${student.registration_number})`,
+        newValues: { registration_number: student.registration_number, email: student.email },
+      });
+
+      res.json({
+        student: {
+          registrationNumber: student.registration_number,
+          fullName: student.full_name,
+          email: student.email,
+        },
+        temporaryPassword,
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to reset student password.' });
+    }
+  }
+);
 
 adminRouter.patch('/students/:id', requireAuth, requireRole('admin'), async (req: AuthedRequest, res) => {
   try {
@@ -844,14 +923,12 @@ adminRouter.post('/students/bulk-commit', requireAuth, requireRole('admin'), asy
       academicYearId,
       semesterId,
       sectionId,
-      defaultPassword,
       updateExisting = false,
     } = req.body as {
       rows?: ParsedStudentRow[];
       academicYearId?: string | null;
       semesterId?: string | null;
       sectionId?: string | null;
-      defaultPassword?: string;
       updateExisting?: boolean;
     };
 
@@ -859,15 +936,17 @@ adminRouter.post('/students/bulk-commit', requireAuth, requireRole('admin'), asy
       res.status(400).json({ error: 'No validated rows provided for import.' });
       return;
     }
-    if (!defaultPassword || defaultPassword.length < 8) {
-      res.status(400).json({ error: 'Provide an initial temporary password (min 8 characters) for newly imported student logins.' });
-      return;
-    }
 
     const admin = getSupabaseAdmin()!;
     let createdCount = 0;
     let updatedCount = 0;
     let skippedCount = 0;
+    const credentials: Array<{
+      registrationNumber: string;
+      fullName: string;
+      email: string;
+      temporaryPassword: string;
+    }> = [];
     const failures: Array<{ rowNumber: number; registrationNumber: string; error: string }> = [];
 
     const { data: semSubjects } = semesterId
@@ -910,9 +989,10 @@ adminRouter.post('/students/bulk-commit', requireAuth, requireRole('admin'), asy
       }
 
       // Create new Supabase Auth account + profile + student row
+      const temporaryPassword = generateTemporaryStudentPassword();
       const { data: authRes, error: authErr } = await admin.auth.admin.createUser({
         email: row.email,
-        password: defaultPassword,
+        password: temporaryPassword,
         email_confirm: true,
         user_metadata: { full_name: row.fullName, registration_number: row.registrationNumber },
       });
@@ -989,6 +1069,12 @@ adminRouter.post('/students/bulk-commit', requireAuth, requireRole('admin'), asy
         );
       }
 
+      credentials.push({
+        registrationNumber: row.registrationNumber,
+        fullName: row.fullName,
+        email: row.email,
+        temporaryPassword,
+      });
       createdCount++;
     }
 
@@ -1000,7 +1086,7 @@ adminRouter.post('/students/bulk-commit', requireAuth, requireRole('admin'), asy
       newValues: { createdCount, updatedCount, skippedCount, failedCount: failures.length },
     });
 
-    res.json({ createdCount, updatedCount, skippedCount, failures });
+    res.json({ createdCount, updatedCount, skippedCount, failures, credentials });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Bulk student import failed.' });
   }
