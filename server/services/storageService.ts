@@ -59,8 +59,17 @@ export async function deleteFromSupabaseStorage(
   storagePath: string
 ): Promise<void> {
   const admin = getSupabaseAdmin();
-  if (!admin || !bucket || !storagePath) return;
-  await admin.storage.from(bucket).remove([storagePath]);
+  if (!admin) {
+    throw new Error('Supabase Storage is not configured.');
+  }
+  if (!bucket || !storagePath) {
+    throw new Error('Supabase Storage bucket and path are required for deletion.');
+  }
+
+  const { error } = await admin.storage.from(bucket).remove([storagePath]);
+  if (error) {
+    throw new Error(`Supabase Storage deletion failed (${bucket}): ${error.message}`);
+  }
 }
 
 export async function createSignedStorageUrl(
