@@ -16,6 +16,7 @@ import { PyqRepositoryPage } from './pages/PyqRepositoryPage';
 import { SystemSettingsPage } from './pages/SystemSettingsPage';
 import { AiAssistantPage } from './pages/AiAssistantPage';
 import { TestGeneratorPage } from './pages/TestGeneratorPage';
+import { ExamPaperGeneratorPage } from './pages/ExamPaperGeneratorPage';
 
 function PlatformRouter() {
   const { status, statusLoading, user, activeRoute } = useAuth();
@@ -83,6 +84,8 @@ function PlatformRouter() {
         ) : (
           <TeacherDashboardPage />
         );
+      case 'exam-paper-generator':
+        return <ExamPaperGeneratorPage />;
       default:
         return user.role === 'admin' ? (
           <AdminDashboardPage />

@@ -129,3 +129,24 @@ html.reduce-motion *::after {
 html.reduce-motion .mit-card-hover:hover {
   transform: none !important;
 }
+
+/* Clean A4 print formatting for generated MAHE Mid-Sem & End-Sem question papers */
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 14mm;
+  }
+
+  html, body {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+
+  .mahe-exam-sheet {
+    box-shadow: none !important;
+    border: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    width: 100% !important;
+  }
+}

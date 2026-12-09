@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ClipboardCheck,
+  FileSpreadsheet,
   FileText,
   GraduationCap,
   LayoutDashboard,
@@ -36,6 +37,7 @@ const ALL_NAV_ITEMS: NavItem[] = [
   { route: 'pyqs', label: 'PYQ Repository', icon: FileText },
   { route: 'ai-assistant', label: 'AI Study Assistant', icon: Bot },
   { route: 'test-generator', label: 'Practice Test Generator', icon: ClipboardCheck },
+  { route: 'exam-paper-generator', label: 'Exam Paper Generator', icon: FileSpreadsheet },
   { route: 'system-settings', label: 'System Settings', icon: Settings },
 ];
 
@@ -67,7 +69,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <div className="min-h-screen bg-[#F7F1E7] text-[#303030] flex flex-col">
       {/* Permanent Official MIT Manipal Top Bar */}
-      <header className="sticky top-0 z-40 h-16 bg-[#FFFCF7] border-b border-[#E8DFCF] px-3 sm:px-6 flex items-center justify-between gap-4">
+      <header className="sticky top-0 z-40 h-16 bg-[#FFFCF7] border-b border-[#E8DFCF] px-3 sm:px-6 flex items-center justify-between gap-4 print:hidden">
         <div className="flex items-center gap-3 min-w-0">
           <button
             type="button"
@@ -131,7 +133,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         {/* Collapsible Sidebar */}
         <aside
           aria-label="Main navigation"
-          className={`fixed lg:sticky top-16 left-0 z-30 h-[calc(100vh-4rem)] bg-[#FFFCF7] border-r border-[#E8DFCF] flex flex-col justify-between transition-all duration-200 ${
+          className={`fixed lg:sticky top-16 left-0 z-30 h-[calc(100vh-4rem)] bg-[#FFFCF7] border-r border-[#E8DFCF] flex flex-col justify-between transition-all duration-200 print:hidden ${
             collapsed ? 'w-[76px]' : 'w-64'
           } ${mobileOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'}`}
         >
@@ -179,7 +181,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </aside>
 
         {/* Main Workspace Canvas */}
-        <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto">
+        <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto print:p-0 print:max-w-none">
           {children}
         </main>
       </div>
