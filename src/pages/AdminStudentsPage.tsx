@@ -33,6 +33,7 @@ import { FileUploadZone } from '../components/ui/FileUploadZone';
 
 interface StudentRow {
   id: string;
+  profile_id?: string | null;
   registration_number: string;
   full_name: string;
   email: string;
@@ -241,7 +242,11 @@ export function AdminStudentsPage() {
     e.preventDefault();
     setSaving(true);
     try {
-      const result = await apiRequest<{ student: StudentRow; temporaryPassword: string }>('/api/admin/students', {
+      const result = await apiRequest<{
+        student: StudentRow;
+        temporaryPassword?: string;
+        accountLinked: boolean;
+      }>('/api/admin/students', {
         method: 'POST',
         body: {
           ...form,
@@ -252,7 +257,11 @@ export function AdminStudentsPage() {
           autoEnrollSemesterSubjects: true,
         },
       });
-      showToast(`Student ${form.fullName} (${form.registrationNumber}) created.`);
+      showToast(
+        result.accountLinked
+          ? `Student ${form.fullName} linked to their existing account.`
+          : `Student ${form.fullName} (${form.registrationNumber}) created.`
+      );
       setCreateOpen(false);
       setForm({
         registrationNumber: '',
@@ -270,12 +279,16 @@ export function AdminStudentsPage() {
         semesterId: '',
         sectionId: '',
       });
-      setProvisionedCredentials([{
-        registrationNumber: result.student.registration_number,
-        fullName: result.student.full_name,
-        email: result.student.email,
-        temporaryPassword: result.temporaryPassword,
-      }]);
+      setProvisionedCredentials(
+        result.temporaryPassword
+          ? [{
+              registrationNumber: result.student.registration_number,
+              fullName: result.student.full_name,
+              email: result.student.email,
+              temporaryPassword: result.temporaryPassword,
+            }]
+          : []
+      );
       await loadStudents();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to create student.', 'error');
@@ -345,6 +358,30 @@ export function AdminStudentsPage() {
       showToast('Password reset. Share the temporary password securely.', 'warning');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Password reset failed.', 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleLinkStudentAccount = async () => {
+    if (
+      !detailData ||
+      !window.confirm(
+        `Link the existing student login for ${detailData.student.email} to this academic record? The email must match exactly.`
+      )
+    ) {
+      return;
+    }
+
+    setSaving(true);
+    try {
+      await apiRequest(`/api/admin/students/${detailData.student.id}/link-account`, {
+        method: 'POST',
+      });
+      showToast('Existing student account linked. Their chosen password remains unchanged.');
+      await Promise.all([openProfile(detailData.student.id), loadStudents()]);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Student account linking failed.', 'error');
     } finally {
       setSaving(false);
     }
@@ -763,7 +800,7 @@ export function AdminStudentsPage() {
         open={createOpen}
         onClose={() => setCreateOpen(false)}
         title="Register New Student"
-        subtitle="Creates a student portal login, institutional academic profile, and a one-time temporary password."
+        subtitle="Creates the academic profile and enrollments. If the student has already self-registered with this email, their chosen password is retained."
       >
         <form onSubmit={handleCreateStudent} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -793,7 +830,7 @@ export function AdminStudentsPage() {
               required
             />
             <p className="sm:col-span-2 text-xs text-[#6B6358]">
-              A unique temporary password will be generated and shown once after creation.
+              New accounts receive a one-time password to share securely. Existing self-registered accounts are linked without changing their password.
             </p>
             <InputField
               id="new-branch"
@@ -1162,15 +1199,27 @@ export function AdminStudentsPage() {
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-sm font-bold text-[#303030]">Personal &amp; Academic Details</h3>
               <div className="flex flex-wrap justify-end gap-2">
-                <Button
-                  variant="secondary"
-                  className="min-h-[36px] text-xs"
-                  onClick={() => void handleResetStudentPassword()}
-                  disabled={saving}
-                >
-                  <KeyRound className="w-3.5 h-3.5" />
-                  <span>Generate New Password</span>
-                </Button>
+                {detailData.student.profile_id ? (
+                  <Button
+                    variant="secondary"
+                    className="min-h-[36px] text-xs"
+                    onClick={() => void handleResetStudentPassword()}
+                    disabled={saving}
+                  >
+                    <KeyRound className="w-3.5 h-3.5" />
+                    <span>Generate New Password</span>
+                  </Button>
+                ) : (
+                  <Button
+                    variant="secondary"
+                    className="min-h-[36px] text-xs"
+                    onClick={() => void handleLinkStudentAccount()}
+                    disabled={saving}
+                  >
+                    <UserCheck className="w-3.5 h-3.5" />
+                    <span>Link Existing Account</span>
+                  </Button>
+                )}
                 <Button
                   variant="secondary"
                   className="min-h-[36px] text-xs"

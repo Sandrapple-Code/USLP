@@ -18,6 +18,12 @@ const loginSchema = z.object({
   password: z.string().min(1),
 });
 
+const studentSignupSchema = z.object({
+  fullName: z.string().trim().min(2).max(120),
+  email: z.string().trim().email(),
+  password: z.string().min(8).max(128),
+});
+
 /**
  * First-run Administrator bootstrap.
  * Automatically locks itself as soon as at least 1 admin profile exists in PostgreSQL.
@@ -135,6 +141,90 @@ authRouter.post('/bootstrap-admin', requireSupabase, async (req, res) => {
     });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Admin bootstrap failed.' });
+  }
+});
+
+authRouter.post('/signup', requireSupabase, async (req, res) => {
+  const parsed = studentSignupSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({
+      error: parsed.error.issues[0]?.message || 'Enter your name, a valid email, and a password of at least 8 characters.',
+    });
+    return;
+  }
+
+  const admin = getSupabaseAdmin()!;
+  const authClient = getSupabaseAuthClient()!;
+  const fullName = parsed.data.fullName.trim();
+  const email = parsed.data.email.trim().toLowerCase();
+
+  try {
+    const { data: signupData, error: signupError } = await authClient.auth.signUp({
+      email,
+      password: parsed.data.password,
+      options: { data: { full_name: fullName } },
+    });
+
+    if (signupError || !signupData.user) {
+      res.status(400).json({
+        error: 'Unable to create an account. If this email is already registered, sign in instead.',
+      });
+      return;
+    }
+
+    if (!signupData.user.identities || signupData.user.identities.length === 0) {
+      res.status(202).json({
+        confirmationRequired: true,
+        message: 'If this email can be registered, check your inbox for the confirmation link, then sign in.',
+      });
+      return;
+    }
+
+    const { error: profileError } = await admin.from('profiles').insert({
+      id: signupData.user.id,
+      email,
+      full_name: fullName,
+      role: 'student',
+      is_active: true,
+    });
+
+    if (profileError) {
+      const { error: cleanupError } = await admin.auth.admin.deleteUser(signupData.user.id);
+      if (cleanupError) {
+        res.status(500).json({
+          error: `Account profile creation failed and the pending Auth account could not be rolled back: ${cleanupError.message}`,
+        });
+        return;
+      }
+      res.status(500).json({ error: `Could not create student profile: ${profileError.message}` });
+      return;
+    }
+
+    if (!signupData.session) {
+      res.status(201).json({
+        confirmationRequired: true,
+        message: 'Account created. Check your email for a confirmation link, then sign in.',
+      });
+      return;
+    }
+
+    res.status(201).json({
+      confirmationRequired: false,
+      accessToken: signupData.session.access_token,
+      user: {
+        id: signupData.user.id,
+        email,
+        fullName,
+        role: 'student',
+        isActive: true,
+        assignedSubjectIds: [],
+        enrolledSubjectIds: [],
+      },
+    });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Student account registration failed.',
+    });
   }
 });
 

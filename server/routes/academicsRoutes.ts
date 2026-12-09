@@ -24,8 +24,16 @@ academicsRouter.get('/student-overview', requireAuth, requireRole('student'), as
     const admin = getSupabaseAdmin()!;
     const studentId = req.user!.studentId;
     if (!studentId) {
-      res.status(404).json({
-        error: 'Your student profile has not been linked by an Administrator yet.',
+      res.json({
+        student: null,
+        enrollments: [],
+        attendance: [],
+        internalMarks: [],
+        semesterResults: [],
+        timetable: [],
+        recentLectures: [],
+        recentAnnouncements: [],
+        upcomingAssignments: [],
       });
       return;
     }

@@ -170,3 +170,14 @@ export function canAccessSubject(user: AuthenticatedUser, subjectId: string): bo
   if (user.role === 'teacher') return user.assignedSubjectIds.includes(subjectId);
   return user.enrolledSubjectIds.includes(subjectId);
 }
+
+export function isSelfRegisteredStudent(user: AuthenticatedUser): boolean {
+  return user.role === 'student' && !user.studentId;
+}
+
+export function canAccessLearningLibrarySubject(
+  user: AuthenticatedUser,
+  subjectId: string
+): boolean {
+  return isSelfRegisteredStudent(user) || canAccessSubject(user, subjectId);
+}

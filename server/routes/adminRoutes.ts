@@ -498,33 +498,82 @@ adminRouter.post('/students', requireAuth, requireRole('admin'), async (req: Aut
       return;
     }
 
-    const temporaryPassword = generateTemporaryStudentPassword();
-    const { data: authUser, error: authErr } = await admin.auth.admin.createUser({
-      email,
-      password: temporaryPassword,
-      email_confirm: true,
-      user_metadata: { full_name: d.fullName.trim(), registration_number: regNo },
-    });
-
-    if (authErr || !authUser.user) {
-      res.status(400).json({ error: authErr?.message || 'Failed to provision Supabase Auth login.' });
+    const { data: existingProfile, error: profileLookupError } = await admin
+      .from('profiles')
+      .select('id, role, is_active')
+      .eq('email', email)
+      .maybeSingle();
+    if (profileLookupError) {
+      res.status(500).json({ error: `Could not check for an existing student login: ${profileLookupError.message}` });
       return;
     }
 
-    const uid = authUser.user.id;
-    const { error: profErr } = await admin.from('profiles').insert({
-      id: uid,
-      email,
-      full_name: d.fullName.trim(),
-      role: 'student',
-      phone: d.phone?.trim() || null,
-      is_active: true,
-    });
-
-    if (profErr) {
-      await admin.auth.admin.deleteUser(uid);
-      res.status(500).json({ error: profErr.message });
+    if (existingProfile && existingProfile.role !== 'student') {
+      res.status(409).json({ error: 'This email belongs to a non-student account and cannot be linked.' });
       return;
+    }
+
+    if (existingProfile && !existingProfile.is_active) {
+      res.status(409).json({ error: 'This student login is deactivated. Reactivate it before linking.' });
+      return;
+    }
+
+    let uid: string;
+    let temporaryPassword: string | undefined;
+    let createdAuthUser = false;
+    if (existingProfile) {
+      const { data: linkedStudent, error: linkedStudentError } = await admin
+        .from('students')
+        .select('id')
+        .eq('profile_id', existingProfile.id)
+        .maybeSingle();
+      if (linkedStudentError) {
+        res.status(500).json({ error: `Could not verify the existing account link: ${linkedStudentError.message}` });
+        return;
+      }
+      if (linkedStudent) {
+        res.status(409).json({ error: 'This student login is already linked to an academic record.' });
+        return;
+      }
+      uid = existingProfile.id;
+      const { error: profileUpdateError } = await admin
+        .from('profiles')
+        .update({ full_name: d.fullName.trim(), phone: d.phone?.trim() || null })
+        .eq('id', uid);
+      if (profileUpdateError) {
+        res.status(500).json({ error: `Could not update the existing student login: ${profileUpdateError.message}` });
+        return;
+      }
+    } else {
+      temporaryPassword = generateTemporaryStudentPassword();
+      const { data: authUser, error: authErr } = await admin.auth.admin.createUser({
+        email,
+        password: temporaryPassword,
+        email_confirm: true,
+        user_metadata: { full_name: d.fullName.trim(), registration_number: regNo },
+      });
+
+      if (authErr || !authUser.user) {
+        res.status(400).json({ error: authErr?.message || 'Failed to provision Supabase Auth login.' });
+        return;
+      }
+
+      uid = authUser.user.id;
+      createdAuthUser = true;
+      const { error: profErr } = await admin.from('profiles').insert({
+        id: uid,
+        email,
+        full_name: d.fullName.trim(),
+        role: 'student',
+        phone: d.phone?.trim() || null,
+        is_active: true,
+      });
+
+      if (profErr) {
+        await admin.auth.admin.deleteUser(uid);
+        res.status(500).json({ error: profErr.message });
+        return;
+      }
     }
 
     const { data: student, error: stErr } = await admin
@@ -551,7 +600,9 @@ adminRouter.post('/students', requireAuth, requireRole('admin'), async (req: Aut
       .single();
 
     if (stErr || !student) {
-      await admin.auth.admin.deleteUser(uid);
+      if (createdAuthUser) {
+        await admin.auth.admin.deleteUser(uid);
+      }
       res.status(500).json({ error: stErr?.message || 'Failed to insert student record.' });
       return;
     }
@@ -582,11 +633,13 @@ adminRouter.post('/students', requireAuth, requireRole('admin'), async (req: Aut
       action: 'CREATE_STUDENT',
       entityType: 'student',
       entityId: student.id,
-      summary: `Created student ${student.full_name} (${student.registration_number})`,
+      summary: existingProfile
+        ? `Created and linked student ${student.full_name} (${student.registration_number}) to an existing student login`
+        : `Created student ${student.full_name} (${student.registration_number})`,
       newValues: { registration_number: regNo, email, branch: student.branch },
     });
 
-    res.status(201).json({ student, temporaryPassword });
+    res.status(201).json({ student, temporaryPassword, accountLinked: Boolean(existingProfile) });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to create student.' });
   }
@@ -643,6 +696,94 @@ adminRouter.post(
       });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to reset student password.' });
+    }
+  }
+);
+
+adminRouter.post(
+  '/students/:id/link-account',
+  requireAuth,
+  requireRole('admin'),
+  async (req: AuthedRequest, res) => {
+    try {
+      const admin = getSupabaseAdmin()!;
+      const { data: student, error: studentError } = await admin
+        .from('students')
+        .select('id, profile_id, registration_number, full_name, email')
+        .eq('id', req.params.id)
+        .single();
+
+      if (studentError || !student) {
+        res.status(404).json({ error: 'Student academic record not found.' });
+        return;
+      }
+      if (student.profile_id) {
+        res.status(409).json({ error: 'This academic record already has a login account.' });
+        return;
+      }
+
+      const { data: profile, error: profileError } = await admin
+        .from('profiles')
+        .select('id, role, is_active')
+        .eq('email', student.email)
+        .maybeSingle();
+      if (profileError) {
+        res.status(500).json({ error: `Could not find a matching student login: ${profileError.message}` });
+        return;
+      }
+      if (!profile || profile.role !== 'student') {
+        res.status(404).json({ error: 'No self-registered student login matches this academic record email.' });
+        return;
+      }
+      if (!profile.is_active) {
+        res.status(409).json({ error: 'The matching student login is deactivated.' });
+        return;
+      }
+
+      const { data: existingLink, error: existingLinkError } = await admin
+        .from('students')
+        .select('id')
+        .eq('profile_id', profile.id)
+        .maybeSingle();
+      if (existingLinkError) {
+        res.status(500).json({ error: `Could not verify the student login link: ${existingLinkError.message}` });
+        return;
+      }
+      if (existingLink) {
+        res.status(409).json({ error: 'This login is already linked to another student record.' });
+        return;
+      }
+
+      const { data: linkedStudent, error: linkError } = await admin
+        .from('students')
+        .update({ profile_id: profile.id, updated_at: new Date().toISOString() })
+        .eq('id', student.id)
+        .is('profile_id', null)
+        .select('id')
+        .maybeSingle();
+      if (linkError) {
+        res.status(500).json({ error: `Could not link the student login: ${linkError.message}` });
+        return;
+      }
+      if (!linkedStudent) {
+        res.status(409).json({ error: 'This academic record was linked by another administrator. Refresh and retry.' });
+        return;
+      }
+
+      await logAuditEvent({
+        actor: req.user,
+        action: 'LINK_STUDENT_ACCOUNT',
+        entityType: 'student',
+        entityId: student.id,
+        summary: `Linked existing student login to ${student.full_name} (${student.registration_number})`,
+        newValues: { email: student.email, profile_id: profile.id },
+      });
+
+      res.json({ ok: true, studentId: student.id, profileId: profile.id });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to link student login.',
+      });
     }
   }
 );
@@ -931,7 +1072,7 @@ adminRouter.post('/students/bulk-commit', requireAuth, requireRole('admin'), asy
       : { data: [] };
 
     type ImportOutcome =
-      | { kind: 'created'; credential: (typeof credentials)[number]; failure?: (typeof failures)[number] }
+      | { kind: 'created'; credential?: (typeof credentials)[number]; failure?: (typeof failures)[number] }
       | { kind: 'updated' }
       | { kind: 'skipped' }
       | { kind: 'failed'; failure: (typeof failures)[number] };
@@ -957,6 +1098,7 @@ adminRouter.post('/students/bulk-commit', requireAuth, requireRole('admin'), asy
       }
 
       let authUserId: string | null = null;
+      let createdAuthUser = false;
       let studentInsertAttempted = false;
       let studentCreated = false;
       let credential: (typeof credentials)[number] | null = null;
@@ -989,44 +1131,93 @@ adminRouter.post('/students/bulk-commit', requireAuth, requireRole('admin'), asy
             : { kind: 'updated' };
         }
 
-        const temporaryPassword = generateTemporaryStudentPassword();
-        const { data: authRes, error: authErr } = await admin.auth.admin.createUser({
-          email: row.email,
-          password: temporaryPassword,
-          email_confirm: true,
-          user_metadata: { full_name: row.fullName, registration_number: row.registrationNumber },
-        });
-
-        if (authErr || !authRes.user) {
-          return { kind: 'failed', failure: makeFailure(row, authErr?.message || 'Auth provisioning failed') };
+        const { data: existingProfile, error: profileLookupError } = await admin
+          .from('profiles')
+          .select('id, role, is_active')
+          .eq('email', row.email)
+          .maybeSingle();
+        if (profileLookupError) {
+          return { kind: 'failed', failure: makeFailure(row, profileLookupError.message) };
         }
 
-        const uid = authRes.user.id;
+        let uid: string;
+        if (existingProfile) {
+          if (existingProfile.role !== 'student') {
+            return {
+              kind: 'failed',
+              failure: makeFailure(row, 'Email belongs to a non-student account and cannot be linked.'),
+            };
+          }
+          if (!existingProfile.is_active) {
+            return {
+              kind: 'failed',
+              failure: makeFailure(row, 'Matching student login is deactivated; reactivate it before importing.'),
+            };
+          }
+
+          const { data: linkedStudent, error: linkedStudentError } = await admin
+            .from('students')
+            .select('id')
+            .eq('profile_id', existingProfile.id)
+            .maybeSingle();
+          if (linkedStudentError) {
+            return { kind: 'failed', failure: makeFailure(row, linkedStudentError.message) };
+          }
+          if (linkedStudent) {
+            return {
+              kind: 'failed',
+              failure: makeFailure(row, 'Matching login is already linked to a different student record.'),
+            };
+          }
+
+          uid = existingProfile.id;
+          const { error: profileUpdateError } = await admin
+            .from('profiles')
+            .update({ full_name: row.fullName, phone: row.phone || null })
+            .eq('id', uid);
+          if (profileUpdateError) {
+            return { kind: 'failed', failure: makeFailure(row, profileUpdateError.message) };
+          }
+        } else {
+          const temporaryPassword = generateTemporaryStudentPassword();
+          const { data: authRes, error: authErr } = await admin.auth.admin.createUser({
+            email: row.email,
+            password: temporaryPassword,
+            email_confirm: true,
+            user_metadata: { full_name: row.fullName, registration_number: row.registrationNumber },
+          });
+
+          if (authErr || !authRes.user) {
+            return { kind: 'failed', failure: makeFailure(row, authErr?.message || 'Auth provisioning failed') };
+          }
+
+          uid = authRes.user.id;
+          createdAuthUser = true;
+          const { error: profErr } = await admin.from('profiles').insert({
+            id: uid,
+            email: row.email,
+            full_name: row.fullName,
+            role: 'student',
+            phone: row.phone || null,
+            is_active: true,
+          });
+
+          if (profErr) {
+            const cleanupError = await deleteAuthUser(uid);
+            const error = cleanupError
+              ? `${profErr.message}; failed to remove the incomplete auth account: ${cleanupError}`
+              : profErr.message;
+            return { kind: 'failed', failure: makeFailure(row, error) };
+          }
+
+          credential = {
+            registrationNumber: row.registrationNumber,
+            fullName: row.fullName,
+            email: row.email,
+            temporaryPassword,
+          };
+        }
         authUserId = uid;
-        const { error: profErr } = await admin.from('profiles').insert({
-          id: uid,
-          email: row.email,
-          full_name: row.fullName,
-          role: 'student',
-          phone: row.phone || null,
-          is_active: true,
-        });
-
-        if (profErr) {
-          const cleanupError = await deleteAuthUser(uid);
-          authUserId = null;
-          const error = cleanupError
-            ? `${profErr.message}; failed to remove the incomplete auth account: ${cleanupError}`
-            : profErr.message;
-          return { kind: 'failed', failure: makeFailure(row, error) };
-        }
-
-        credential = {
-          registrationNumber: row.registrationNumber,
-          fullName: row.fullName,
-          email: row.email,
-          temporaryPassword,
-        };
         studentInsertAttempted = true;
         const { data: student, error: studentErr } = await admin
           .from('students')
@@ -1052,8 +1243,8 @@ adminRouter.post('/students/bulk-commit', requireAuth, requireRole('admin'), asy
           .single();
 
         if (studentErr || !student) {
-          const cleanupError = await deleteAuthUser(uid);
-          authUserId = null;
+          const cleanupError = createdAuthUser ? await deleteAuthUser(uid) : null;
+          if (createdAuthUser) authUserId = null;
           const message = studentErr?.message || 'Student insert failed';
           const error = cleanupError
             ? `${message}; failed to remove the incomplete auth account: ${cleanupError}`
@@ -1079,19 +1270,19 @@ adminRouter.post('/students/bulk-commit', requireAuth, requireRole('admin'), asy
           if (enrollmentErr) {
             return {
               kind: 'created',
-              credential,
+              ...(credential ? { credential } : {}),
               failure: makeFailure(row, `Student account created, but subject enrolment failed: ${enrollmentErr.message}`),
             };
           }
         }
 
-        return { kind: 'created', credential };
+        return { kind: 'created', ...(credential ? { credential } : {}) };
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Unexpected row import error';
-        if (studentCreated && credential) {
+        if (studentCreated) {
           return {
             kind: 'created',
-            credential,
+            ...(credential ? { credential } : {}),
             failure: makeFailure(row, `Student account created, but a follow-up step failed: ${message}`),
           };
         }
@@ -1110,10 +1301,10 @@ adminRouter.post('/students/bulk-commit', requireAuth, requireRole('admin'), asy
                 failure: makeFailure(row, `Could not confirm whether the student record was saved: ${lookupErr.message}. Check this row before retrying.`),
               };
             }
-            if (savedStudent && credential) {
+            if (savedStudent) {
               return {
                 kind: 'created',
-                credential,
+                ...(credential ? { credential } : {}),
                 failure: makeFailure(row, `Student record was saved, but a follow-up step failed: ${message}`),
               };
             }
@@ -1126,7 +1317,7 @@ adminRouter.post('/students/bulk-commit', requireAuth, requireRole('admin'), asy
           }
         }
 
-        const cleanupError = authUserId ? await deleteAuthUser(authUserId) : null;
+        const cleanupError = authUserId && createdAuthUser ? await deleteAuthUser(authUserId) : null;
         const error = cleanupError
           ? `${message}; failed to remove the incomplete auth account: ${cleanupError}`
           : message;
@@ -1139,7 +1330,7 @@ adminRouter.post('/students/bulk-commit', requireAuth, requireRole('admin'), asy
       const outcomes = await Promise.all(rows.slice(offset, offset + batchSize).map(processRow));
       for (const outcome of outcomes) {
         if (outcome.kind === 'created') {
-          credentials.push(outcome.credential);
+          if (outcome.credential) credentials.push(outcome.credential);
           createdCount++;
           if (outcome.failure) failures.push(outcome.failure);
         } else if (outcome.kind === 'updated') {

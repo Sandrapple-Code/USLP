@@ -66,7 +66,7 @@ const PORTAL_ROLES = [
     icon: GraduationCap,
     role: 'Student Portal',
     summary:
-      'Private access to attendance status, internal marks, semester results across attended terms, enrolled LMS materials, recorded lectures, PYQs, AI study support, and practice tests.',
+      'Create your own account to browse published course resources, recorded lectures, PYQs, AI study support, and practice tests. An administrator links your official profile for private academic records.',
   },
   {
     icon: Users,
@@ -125,7 +125,7 @@ export function HomePage({ onOpenLogin }: HomePageProps) {
 
         <div className="flex items-center shrink-0">
           <Button onClick={onOpenLogin} className="whitespace-nowrap shrink-0">
-            <span>Sign In</span>
+            <span>Student Sign Up / Sign In</span>
             <ArrowRight className="w-4 h-4" />
           </Button>
         </div>
@@ -143,16 +143,16 @@ export function HomePage({ onOpenLogin }: HomePageProps) {
                 Manipal Institute of Technology · Manipal Academy of Higher Education
               </p>
               <h1 className="text-3xl sm:text-4xl lg:text-[42px] font-bold text-[#303030] leading-[1.15] tracking-tight text-balance">
-                One Academic Ecosystem for Students, Faculty &amp; Administration
+                Your Student Learning Portal
               </h1>
               <p className="text-base text-[#6B6358] leading-relaxed max-w-2xl">
-                Access student lifecycle records, module-organized course materials, recorded
-                classroom lectures, previous year examination papers, and interactive study tools
-                through a single verified institutional portal.
+                Create your own account to explore published course materials, recorded lectures,
+                past papers, AI study assistance, and practice tests. Your private academic records
+                stay protected until an administrator links your student profile.
               </p>
               <div className="flex flex-wrap items-center gap-3 pt-2">
                 <Button onClick={onOpenLogin}>
-                  <span>Sign In to Academic Portal</span>
+                  <span>Create Student Account</span>
                   <ArrowRight className="w-4 h-4" />
                 </Button>
                 <a
@@ -206,8 +206,8 @@ export function HomePage({ onOpenLogin }: HomePageProps) {
                   <div>
                     <div className="font-semibold text-[#303030]">Private Institutional Records</div>
                     <p className="text-xs text-[#6B6358] mt-0.5">
-                      Accounts are provisioned by the MIT Manipal Academic Section with strict
-                      role-scoped access.
+                      Students can self-register. Private academic records remain role-scoped and
+                      are linked by an administrator.
                     </p>
                   </div>
                 </div>
@@ -283,7 +283,7 @@ export function HomePage({ onOpenLogin }: HomePageProps) {
                       onClick={onOpenLogin}
                       className="inline-flex items-center gap-1.5 text-xs font-bold text-[#B95A16] hover:text-[#9C4810] cursor-pointer"
                     >
-                      <span>Sign in with institutional credentials</span>
+                      <span>{item.role === 'Student Portal' ? 'Create account / Sign in' : 'Sign in to workspace'}</span>
                       <ArrowRight className="w-3.5 h-3.5" />
                     </button>
                   </div>

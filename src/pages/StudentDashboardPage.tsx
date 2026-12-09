@@ -147,7 +147,7 @@ interface StudentPersonalProfile {
 const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 export function StudentDashboardPage() {
-  const { navigate, showToast } = useAuth();
+  const { user, navigate, showToast } = useAuth();
   const [data, setData] = useState<StudentOverviewData | null>(null);
   const [loading, setLoading] = useState(true);
   const [profileOpen, setProfileOpen] = useState(false);
@@ -232,20 +232,22 @@ export function StudentDashboardPage() {
               }`
             : 'MIT Manipal · Student Portal'
         }
-        title={student ? `Welcome, ${student.full_name}` : 'Student Dashboard'}
+        title={student ? `Welcome, ${student.full_name}` : `Welcome, ${user?.fullName ?? 'Student'}`}
         subtitle={
           student
             ? `Registration No. ${student.registration_number} · Academic Year ${
                 student.academic_years?.name ?? 'Unassigned'
               }`
-            : 'Your personal academic records, enrolled courses, lectures, and study tools.'
+            : 'Your account is ready. Browse published learning resources and AI tools while an administrator links your academic record.'
         }
         actions={
           <>
-            <Button variant="secondary" onClick={() => void openMyProfile()}>
-              <User className="w-4 h-4" />
-              <span>My Profile &amp; Docs</span>
-            </Button>
+            {user?.studentId && (
+              <Button variant="secondary" onClick={() => void openMyProfile()}>
+                <User className="w-4 h-4" />
+                <span>My Profile &amp; Docs</span>
+              </Button>
+            )}
             <Button variant="secondary" onClick={() => void loadOverview()} disabled={loading}>
               <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
               <span>Refresh</span>
@@ -257,6 +259,17 @@ export function StudentDashboardPage() {
           </>
         }
       />
+
+      {!user?.studentId && (
+        <Card className="p-5 border border-[#E8DFCF] bg-[#FDF9F2]">
+          <h2 className="text-sm font-bold text-[#303030]">Your student account is active</h2>
+          <p className="text-xs text-[#6B6358] mt-1 leading-relaxed">
+            You can use the learning library, AI assistant, and practice tests now. Attendance,
+            grades, assignments, and other personal academic records will appear after an
+            administrator links your official student profile and enrollments.
+          </p>
+        </Card>
+      )}
 
       {/* Core Metrics */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">

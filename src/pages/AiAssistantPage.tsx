@@ -32,6 +32,8 @@ const QUICK_PROMPTS = [
 
 export function AiAssistantPage() {
   const { user, structure, showToast, navigate } = useAuth();
+  const hasLinkedAcademicProfile = Boolean(user?.studentId);
+  const quickPrompts = hasLinkedAcademicProfile ? QUICK_PROMPTS : QUICK_PROMPTS.slice(2);
   const [messages, setMessages] = useState<ChatHistoryMessage[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(true);
   const [input, setInput] = useState('');
@@ -117,7 +119,11 @@ export function AiAssistantPage() {
       <PageHeader
         kicker="MIT Manipal · Academic Support"
         title="AI Study Assistant"
-        subtitle="Ask questions about your attendance, marks, and semester progress, or run semantic vector search across your course materials, recorded lectures, and past question papers."
+        subtitle={
+          hasLinkedAcademicProfile
+            ? 'Ask about your personal academic records, or search course materials, recorded lectures, and past question papers with source citations.'
+            : 'Ask about published course materials, recorded lectures, and past question papers. Private academic records are not available until your student profile is linked.'
+        }
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#EFE6D8] border border-[#E8DFCF]">
@@ -206,7 +212,9 @@ export function AiAssistantPage() {
               tone="success"
               label={
                 user?.role === 'student'
-                  ? 'Scoped strictly to your private records & enrolled subjects'
+                  ? hasLinkedAcademicProfile
+                    ? 'Scoped to your private records & enrolled subjects'
+                    : 'Published learning resources only; no private academic records'
                   : 'Scoped to your assigned courses'
               }
             />
@@ -226,7 +234,7 @@ export function AiAssistantPage() {
                 description="Answers are drawn directly from your academic records, course materials, recorded lecture transcripts, and past question papers with source citations."
               />
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-w-3xl mx-auto">
-                {QUICK_PROMPTS.map((prompt) => (
+                {quickPrompts.map((prompt) => (
                   <button
                     key={prompt}
                     type="button"

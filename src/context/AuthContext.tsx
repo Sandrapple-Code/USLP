@@ -60,6 +60,10 @@ interface AuthContextValue {
   refreshStructure: () => Promise<void>;
 
   login: (email: string, password: string) => Promise<void>;
+  registerStudent: (input: { fullName: string; email: string; password: string }) => Promise<{
+    confirmationRequired: boolean;
+    message?: string;
+  }>;
   bootstrapAdmin: (input: {
     fullName: string;
     email: string;
@@ -162,6 +166,33 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [showToast]
   );
 
+  const registerStudent = useCallback(
+    async (input: { fullName: string; email: string; password: string }) => {
+      const data = await apiRequest<{
+        confirmationRequired: boolean;
+        message?: string;
+        accessToken?: string;
+        user?: PlatformUser;
+      }>('/api/auth/signup', {
+        method: 'POST',
+        body: input,
+      });
+
+      if (data.accessToken && data.user) {
+        setApiAccessToken(data.accessToken);
+        setUser(data.user);
+        setActiveRoute('dashboard');
+        showToast(`Welcome, ${data.user.fullName}. Your student account is ready.`);
+      }
+
+      return {
+        confirmationRequired: data.confirmationRequired,
+        message: data.message,
+      };
+    },
+    [showToast]
+  );
+
   const bootstrapAdmin = useCallback(
     async (input: { fullName: string; email: string; password: string; employeeId?: string }) => {
       const data = await apiRequest<{ accessToken?: string; user?: PlatformUser }>(
@@ -208,6 +239,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         structure,
         refreshStructure,
         login,
+        registerStudent,
         bootstrapAdmin,
         logout,
         toast,

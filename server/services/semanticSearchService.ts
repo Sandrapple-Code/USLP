@@ -1,6 +1,6 @@
 import { embedSingleQuery } from '../config/gemini.ts';
 import { getSupabaseAdmin } from '../config/supabase.ts';
-import type { AuthenticatedUser } from '../middleware/auth.ts';
+import { isSelfRegisteredStudent, type AuthenticatedUser } from '../middleware/auth.ts';
 import { formatSec } from './ragIngestionService.ts';
 
 export type SearchMode = 'hybrid_rrf' | 'pgvector_cosine';
@@ -51,11 +51,40 @@ interface SubjectScope {
   restrictToPyqOnly: boolean;
 }
 
+const SELF_REGISTERED_STUDENT_DOCUMENT_TYPES = [
+  'lecture_transcript',
+  'lms_material',
+  'pyq_paper',
+];
+
+export function resolveSearchableDocumentTypes(
+  user: AuthenticatedUser,
+  requestedTypes?: string[] | null
+): string[] | null {
+  if (!isSelfRegisteredStudent(user)) {
+    return requestedTypes && requestedTypes.length > 0 ? requestedTypes : null;
+  }
+
+  if (!requestedTypes || requestedTypes.length === 0) {
+    return SELF_REGISTERED_STUDENT_DOCUMENT_TYPES;
+  }
+
+  return SELF_REGISTERED_STUDENT_DOCUMENT_TYPES.filter((type) => requestedTypes.includes(type));
+}
+
 export function resolveAuthorizedSubjectScope(
   user: AuthenticatedUser,
   requestedSubjectId?: string | null
 ): SubjectScope {
   if (user.role === 'student') {
+    if (isSelfRegisteredStudent(user)) {
+      return {
+        allowedSubjectIds: requestedSubjectId ? [requestedSubjectId] : null,
+        includeCrossSubjectPyqs: true,
+        restrictToPyqOnly: false,
+      };
+    }
+
     if (requestedSubjectId) {
       const enrolled = user.enrolledSubjectIds.includes(requestedSubjectId);
       return {
@@ -125,8 +154,10 @@ export async function semanticSearchChunks(params: {
 
   const scope = resolveAuthorizedSubjectScope(params.user, params.subjectId);
 
-  let filterDocTypes: string[] | null =
-    params.documentTypes && params.documentTypes.length > 0 ? params.documentTypes : null;
+  let filterDocTypes = resolveSearchableDocumentTypes(params.user, params.documentTypes);
+  if (filterDocTypes && filterDocTypes.length === 0) {
+    return { hits: [], searchMode: 'hybrid_rrf' };
+  }
 
   if (scope.restrictToPyqOnly) {
     if (filterDocTypes && !filterDocTypes.includes('pyq_paper')) {

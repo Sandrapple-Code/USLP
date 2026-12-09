@@ -16,14 +16,20 @@ interface LoginPageProps {
 }
 
 export function LoginPage({ onBackHome }: LoginPageProps) {
-  const { status, statusLoading, refreshStatus, login, bootstrapAdmin } = useAuth();
+  const { status, statusLoading, refreshStatus, login, registerStudent, bootstrapAdmin } = useAuth();
   const isPortalReady = Boolean(status?.ok);
   const needsBootstrap = Boolean(status?.ok && status.db.schemaReady && !status.db.hasAdminAccount);
 
-  const [mode, setMode] = useState<'login' | 'bootstrap'>(needsBootstrap ? 'bootstrap' : 'login');
+  const [mode, setMode] = useState<'login' | 'signup' | 'bootstrap'>(
+    needsBootstrap ? 'bootstrap' : 'signup'
+  );
 
   useEffect(() => {
-    setMode(needsBootstrap ? 'bootstrap' : 'login');
+    if (needsBootstrap) {
+      setMode('bootstrap');
+    } else {
+      setMode((current) => (current === 'bootstrap' ? 'signup' : current));
+    }
   }, [needsBootstrap]);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -31,10 +37,12 @@ export function LoginPage({ onBackHome }: LoginPageProps) {
   const [employeeId, setEmployeeId] = useState('ADMIN-MIT-001');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [success, setSuccess] = useState<string | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setSuccess(null);
     setSubmitting(true);
     try {
       if (mode === 'bootstrap') {
@@ -44,6 +52,17 @@ export function LoginPage({ onBackHome }: LoginPageProps) {
           password,
           employeeId: employeeId.trim() || undefined,
         });
+      } else if (mode === 'signup') {
+        const result = await registerStudent({
+          fullName: fullName.trim(),
+          email: email.trim(),
+          password,
+        });
+        if (result.confirmationRequired) {
+          setSuccess(result.message ?? 'Check your email for a confirmation link, then sign in.');
+          setMode('login');
+          setPassword('');
+        }
       } else {
         await login(email.trim(), password);
       }
@@ -104,9 +123,8 @@ export function LoginPage({ onBackHome }: LoginPageProps) {
                   MIT Manipal Academic Portal
                 </h1>
                 <p className="mt-2.5 text-sm text-[#6B6358] leading-relaxed">
-                  Sign in with your institutional credentials to access academic records, course
-                  materials, recorded lectures, previous year question papers, and academic study
-                  tools.
+                  Create a student account to explore published course materials, lectures, past
+                  papers, and AI study tools. Administrators can link your academic records later.
                 </p>
               </div>
             </div>
@@ -131,9 +149,9 @@ export function LoginPage({ onBackHome }: LoginPageProps) {
               <div className="flex items-start gap-2.5">
                 <ShieldCheck className="w-4 h-4 text-[#C96B25] shrink-0 mt-0.5" />
                 <div>
-                  <span className="font-semibold text-[#303030]">Students</span> view attendance,
-                  marks and semester results, timetables, recorded lectures, course notes, PYQs,
-                  AI study assistance, and practice tests.
+                  <span className="font-semibold text-[#303030]">Students</span> can register with
+                  any email and choose their own password. Private attendance, marks, and results
+                  remain available only after an administrator links their academic record.
                 </div>
               </div>
             </div>
@@ -180,55 +198,77 @@ export function LoginPage({ onBackHome }: LoginPageProps) {
             <div className="flex items-center justify-between gap-3 mb-6">
               <div>
                 <h2 className="text-xl font-bold text-[#303030]">
-                  {mode === 'bootstrap' ? 'Create First Administrator' : 'Sign In to Portal'}
+                  {mode === 'bootstrap'
+                    ? 'Create First Administrator'
+                    : mode === 'signup'
+                      ? 'Create Student Account'
+                      : 'Sign In to Portal'}
                 </h2>
                 <p className="text-xs text-[#6B6358] mt-1">
                   {mode === 'bootstrap'
                     ? 'Creates the primary institutional Administrator account.'
-                    : 'You will be directed to your role dashboard automatically after sign in.'}
+                    : mode === 'signup'
+                      ? 'Choose your own password. You can access the learning library and AI tools right away.'
+                      : 'You will be directed to your role dashboard automatically after sign in.'}
                 </p>
               </div>
-              {needsBootstrap && (
+              {mode !== 'bootstrap' && (
                 <button
                   type="button"
                   onClick={() => {
                     setError(null);
-                    setMode((m) => (m === 'bootstrap' ? 'login' : 'bootstrap'));
+                    setSuccess(null);
+                    setMode((current) => (current === 'signup' ? 'login' : 'signup'));
                   }}
                   className="text-xs font-semibold text-[#B95A16] hover:underline cursor-pointer shrink-0"
                 >
-                  {mode === 'bootstrap' ? 'Have an account? Sign in' : 'Bootstrap Admin'}
+                  {mode === 'signup' ? 'Already registered? Sign in' : 'Create student account'}
+                </button>
+              )}
+              {needsBootstrap && mode !== 'bootstrap' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError(null);
+                    setSuccess(null);
+                    setMode('bootstrap');
+                  }}
+                  className="text-xs font-semibold text-[#6B6358] hover:underline cursor-pointer shrink-0"
+                >
+                  Initial administrator setup
                 </button>
               )}
             </div>
 
             <form onSubmit={handleSubmit} className="space-y-4">
-              {mode === 'bootstrap' && (
+              {(mode === 'bootstrap' || mode === 'signup') && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <InputField
-                    id="bootstrap-fullname"
+                    id="auth-fullname"
                     label="Full Name"
-                    placeholder="e.g. Dr. Rajeshwari Rao"
+                    placeholder="Your name"
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
                     required
                   />
-                  <InputField
-                    id="bootstrap-empid"
-                    label="Employee ID"
-                    placeholder="ADMIN-MIT-001"
-                    value={employeeId}
-                    onChange={(e) => setEmployeeId(e.target.value)}
-                  />
+                  {mode === 'bootstrap' && (
+                    <InputField
+                      id="bootstrap-empid"
+                      label="Employee ID"
+                      placeholder="ADMIN-MIT-001"
+                      value={employeeId}
+                      onChange={(e) => setEmployeeId(e.target.value)}
+                    />
+                  )}
                 </div>
               )}
 
               <InputField
                 id="auth-email"
-                label="Institutional Email"
+                label="Email address"
                 type="email"
                 autoComplete="email"
-                placeholder="name@manipal.edu"
+                placeholder="you@example.com"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 required
@@ -238,13 +278,28 @@ export function LoginPage({ onBackHome }: LoginPageProps) {
                 id="auth-password"
                 label="Password"
                 type="password"
-                autoComplete={mode === 'bootstrap' ? 'new-password' : 'current-password'}
-                placeholder={mode === 'bootstrap' ? 'Minimum 8 characters' : 'Enter your password'}
+                autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                placeholder={mode === 'login' ? 'Enter your password' : 'At least 8 characters'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                minLength={8}
+                minLength={mode === 'login' ? undefined : 8}
                 required
               />
+
+              {mode === 'signup' && (
+                <p className="text-[11px] text-[#6B6358]">
+                  If email confirmation is enabled, verify your address before signing in.
+                </p>
+              )}
+
+              {success && (
+                <div
+                  role="status"
+                  className="rounded-xl bg-[#EAF4EC] border border-[#A9D0B1] px-4 py-3 text-xs text-[#285C36]"
+                >
+                  {success}
+                </div>
+              )}
 
               {error && (
                 <div
@@ -263,10 +318,14 @@ export function LoginPage({ onBackHome }: LoginPageProps) {
                     {submitting
                       ? mode === 'bootstrap'
                         ? 'Provisioning Administrator...'
-                        : 'Authenticating...'
+                        : mode === 'signup'
+                          ? 'Creating student account...'
+                          : 'Authenticating...'
                       : mode === 'bootstrap'
                         ? 'Create Administrator & Enter Portal'
-                        : 'Sign In'}
+                        : mode === 'signup'
+                          ? 'Create Student Account'
+                          : 'Sign In'}
                   </span>
                   <ArrowRight className="w-4 h-4" />
                 </Button>
@@ -274,8 +333,8 @@ export function LoginPage({ onBackHome }: LoginPageProps) {
             </form>
 
             <p className="mt-6 text-[11px] text-[#6B6358] leading-relaxed">
-              Student and Faculty accounts are provisioned by the MIT Manipal Academic Office
-              (Administrator) via single-user creation or bulk CSV/Excel roster upload.
+              New accounts have student access only. Academic records, course enrollment, and
+              submissions remain restricted until an administrator links your official record.
             </p>
           </Card>
         </div>
