@@ -953,129 +953,226 @@ adminRouter.post('/students/bulk-commit', requireAuth, requireRole('admin'), asy
       ? await admin.from('subjects').select('id').eq('semester_id', semesterId)
       : { data: [] };
 
-    for (const row of rows) {
-      if (row.status === 'invalid' || row.status === 'duplicate_in_file') {
-        skippedCount++;
-        continue;
+    type ImportOutcome =
+      | { kind: 'created'; credential: (typeof credentials)[number]; failure?: (typeof failures)[number] }
+      | { kind: 'updated' }
+      | { kind: 'skipped' }
+      | { kind: 'failed'; failure: (typeof failures)[number] };
+
+    const makeFailure = (row: ParsedStudentRow, error: string) => ({
+      rowNumber: row.rowNumber,
+      registrationNumber: row.registrationNumber,
+      error,
+    });
+
+    const deleteAuthUser = async (userId: string): Promise<string | null> => {
+      try {
+        const { error } = await admin.auth.admin.deleteUser(userId);
+        return error?.message ?? null;
+      } catch (err) {
+        return err instanceof Error ? err.message : 'Unknown cleanup error';
       }
-      if (row.status === 'duplicate_existing') {
-        if (!updateExisting || !row.existingStudentId) {
-          skippedCount++;
-          continue;
+    };
+
+    const processRow = async (row: ParsedStudentRow): Promise<ImportOutcome> => {
+      if (row.status === 'invalid' || row.status === 'duplicate_in_file') {
+        return { kind: 'skipped' };
+      }
+
+      let authUserId: string | null = null;
+      let studentInsertAttempted = false;
+      let studentCreated = false;
+      let credential: (typeof credentials)[number] | null = null;
+
+      try {
+        if (row.status === 'duplicate_existing') {
+          if (!updateExisting || !row.existingStudentId) {
+            return { kind: 'skipped' };
+          }
+
+          const { error } = await admin
+            .from('students')
+            .update({
+              full_name: row.fullName,
+              father_name: row.fatherName || null,
+              mother_name: row.motherName || null,
+              date_of_birth: row.dateOfBirth || null,
+              phone: row.phone || null,
+              address: row.address || null,
+              branch: row.branch,
+              academic_year_id: academicYearId || null,
+              semester_id: semesterId || null,
+              section_id: sectionId || null,
+              updated_at: new Date().toISOString(),
+            })
+            .eq('id', row.existingStudentId);
+
+          return error
+            ? { kind: 'failed', failure: makeFailure(row, error.message) }
+            : { kind: 'updated' };
         }
-        const { error: updErr } = await admin
+
+        const temporaryPassword = generateTemporaryStudentPassword();
+        const { data: authRes, error: authErr } = await admin.auth.admin.createUser({
+          email: row.email,
+          password: temporaryPassword,
+          email_confirm: true,
+          user_metadata: { full_name: row.fullName, registration_number: row.registrationNumber },
+        });
+
+        if (authErr || !authRes.user) {
+          return { kind: 'failed', failure: makeFailure(row, authErr?.message || 'Auth provisioning failed') };
+        }
+
+        const uid = authRes.user.id;
+        authUserId = uid;
+        const { error: profErr } = await admin.from('profiles').insert({
+          id: uid,
+          email: row.email,
+          full_name: row.fullName,
+          role: 'student',
+          phone: row.phone || null,
+          is_active: true,
+        });
+
+        if (profErr) {
+          const cleanupError = await deleteAuthUser(uid);
+          authUserId = null;
+          const error = cleanupError
+            ? `${profErr.message}; failed to remove the incomplete auth account: ${cleanupError}`
+            : profErr.message;
+          return { kind: 'failed', failure: makeFailure(row, error) };
+        }
+
+        credential = {
+          registrationNumber: row.registrationNumber,
+          fullName: row.fullName,
+          email: row.email,
+          temporaryPassword,
+        };
+        studentInsertAttempted = true;
+        const { data: student, error: studentErr } = await admin
           .from('students')
-          .update({
+          .insert({
+            profile_id: uid,
+            registration_number: row.registrationNumber,
             full_name: row.fullName,
+            email: row.email,
             father_name: row.fatherName || null,
             mother_name: row.motherName || null,
             date_of_birth: row.dateOfBirth || null,
             phone: row.phone || null,
             address: row.address || null,
             branch: row.branch,
+            admission_year: row.admissionYear,
+            admission_category: row.admissionCategory,
             academic_year_id: academicYearId || null,
             semester_id: semesterId || null,
             section_id: sectionId || null,
-            updated_at: new Date().toISOString(),
+            is_active: true,
           })
-          .eq('id', row.existingStudentId);
+          .select('id')
+          .single();
 
-        if (updErr) {
-          failures.push({ rowNumber: row.rowNumber, registrationNumber: row.registrationNumber, error: updErr.message });
-        } else {
-          updatedCount++;
+        if (studentErr || !student) {
+          const cleanupError = await deleteAuthUser(uid);
+          authUserId = null;
+          const message = studentErr?.message || 'Student insert failed';
+          const error = cleanupError
+            ? `${message}; failed to remove the incomplete auth account: ${cleanupError}`
+            : message;
+          return { kind: 'failed', failure: makeFailure(row, error) };
         }
-        continue;
+
+        studentCreated = true;
+
+        if (academicYearId && semesterId && semSubjects && semSubjects.length > 0) {
+          const { error: enrollmentErr } = await admin.from('student_enrollments').upsert(
+            semSubjects.map((sub) => ({
+              student_id: student.id,
+              subject_id: sub.id,
+              academic_year_id: academicYearId,
+              semester_id: semesterId,
+              section_id: sectionId || null,
+              status: 'Enrolled',
+            })),
+            { onConflict: 'student_id,subject_id,semester_id' }
+          );
+
+          if (enrollmentErr) {
+            return {
+              kind: 'created',
+              credential,
+              failure: makeFailure(row, `Student account created, but subject enrolment failed: ${enrollmentErr.message}`),
+            };
+          }
+        }
+
+        return { kind: 'created', credential };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Unexpected row import error';
+        if (studentCreated && credential) {
+          return {
+            kind: 'created',
+            credential,
+            failure: makeFailure(row, `Student account created, but a follow-up step failed: ${message}`),
+          };
+        }
+
+        if (authUserId && studentInsertAttempted) {
+          try {
+            const { data: savedStudent, error: lookupErr } = await admin
+              .from('students')
+              .select('id')
+              .eq('profile_id', authUserId)
+              .maybeSingle();
+
+            if (lookupErr) {
+              return {
+                kind: 'failed',
+                failure: makeFailure(row, `Could not confirm whether the student record was saved: ${lookupErr.message}. Check this row before retrying.`),
+              };
+            }
+            if (savedStudent && credential) {
+              return {
+                kind: 'created',
+                credential,
+                failure: makeFailure(row, `Student record was saved, but a follow-up step failed: ${message}`),
+              };
+            }
+          } catch (lookupErr) {
+            const detail = lookupErr instanceof Error ? lookupErr.message : 'Unknown lookup error';
+            return {
+              kind: 'failed',
+              failure: makeFailure(row, `Could not confirm whether the student record was saved: ${detail}. Check this row before retrying.`),
+            };
+          }
+        }
+
+        const cleanupError = authUserId ? await deleteAuthUser(authUserId) : null;
+        const error = cleanupError
+          ? `${message}; failed to remove the incomplete auth account: ${cleanupError}`
+          : message;
+        return { kind: 'failed', failure: makeFailure(row, error) };
       }
+    };
 
-      // Create new Supabase Auth account + profile + student row
-      const temporaryPassword = generateTemporaryStudentPassword();
-      const { data: authRes, error: authErr } = await admin.auth.admin.createUser({
-        email: row.email,
-        password: temporaryPassword,
-        email_confirm: true,
-        user_metadata: { full_name: row.fullName, registration_number: row.registrationNumber },
-      });
-
-      if (authErr || !authRes.user) {
-        failures.push({
-          rowNumber: row.rowNumber,
-          registrationNumber: row.registrationNumber,
-          error: authErr?.message || 'Auth provisioning failed',
-        });
-        continue;
+    const batchSize = 8;
+    for (let offset = 0; offset < rows.length; offset += batchSize) {
+      const outcomes = await Promise.all(rows.slice(offset, offset + batchSize).map(processRow));
+      for (const outcome of outcomes) {
+        if (outcome.kind === 'created') {
+          credentials.push(outcome.credential);
+          createdCount++;
+          if (outcome.failure) failures.push(outcome.failure);
+        } else if (outcome.kind === 'updated') {
+          updatedCount++;
+        } else if (outcome.kind === 'skipped') {
+          skippedCount++;
+        } else {
+          failures.push(outcome.failure);
+        }
       }
-
-      const uid = authRes.user.id;
-      const { error: profErr } = await admin.from('profiles').insert({
-        id: uid,
-        email: row.email,
-        full_name: row.fullName,
-        role: 'student',
-        phone: row.phone || null,
-        is_active: true,
-      });
-
-      if (profErr) {
-        await admin.auth.admin.deleteUser(uid);
-        failures.push({ rowNumber: row.rowNumber, registrationNumber: row.registrationNumber, error: profErr.message });
-        continue;
-      }
-
-      const { data: student, error: stErr } = await admin
-        .from('students')
-        .insert({
-          profile_id: uid,
-          registration_number: row.registrationNumber,
-          full_name: row.fullName,
-          email: row.email,
-          father_name: row.fatherName || null,
-          mother_name: row.motherName || null,
-          date_of_birth: row.dateOfBirth || null,
-          phone: row.phone || null,
-          address: row.address || null,
-          branch: row.branch,
-          admission_year: row.admissionYear,
-          admission_category: row.admissionCategory,
-          academic_year_id: academicYearId || null,
-          semester_id: semesterId || null,
-          section_id: sectionId || null,
-          is_active: true,
-        })
-        .select('id')
-        .single();
-
-      if (stErr || !student) {
-        await admin.auth.admin.deleteUser(uid);
-        failures.push({
-          rowNumber: row.rowNumber,
-          registrationNumber: row.registrationNumber,
-          error: stErr?.message || 'Student insert failed',
-        });
-        continue;
-      }
-
-      if (academicYearId && semesterId && semSubjects && semSubjects.length > 0) {
-        await admin.from('student_enrollments').upsert(
-          semSubjects.map((sub) => ({
-            student_id: student.id,
-            subject_id: sub.id,
-            academic_year_id: academicYearId,
-            semester_id: semesterId,
-            section_id: sectionId || null,
-            status: 'Enrolled',
-          })),
-          { onConflict: 'student_id,subject_id,semester_id' }
-        );
-      }
-
-      credentials.push({
-        registrationNumber: row.registrationNumber,
-        fullName: row.fullName,
-        email: row.email,
-        temporaryPassword,
-      });
-      createdCount++;
     }
 
     await logAuditEvent({

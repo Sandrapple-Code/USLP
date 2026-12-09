@@ -186,6 +186,7 @@ export function AdminStudentsPage() {
   const [bulkSectionId, setBulkSectionId] = useState('');
   const [updateExisting, setUpdateExisting] = useState(false);
   const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkProgress, setBulkProgress] = useState<{ completed: number; total: number } | null>(null);
 
   // Promote state
   const [promoteYearId, setPromoteYearId] = useState('');
@@ -462,37 +463,70 @@ export function AdminStudentsPage() {
   const handleBulkCommit = async () => {
     if (!bulkPreview) return;
     setBulkBusy(true);
+    const total = bulkPreview.rows.length;
+    const batchSize = 20;
+    let completed = 0;
+    const credentials: StudentCredential[] = [];
+    const failures: Array<{ rowNumber: number; registrationNumber: string; error: string }> = [];
+    let createdCount = 0;
+    let updatedCount = 0;
+    let skippedCount = 0;
+    setBulkProgress({ completed, total });
+
     try {
-      const res = await apiRequest<{
-        createdCount: number;
-        updatedCount: number;
-        skippedCount: number;
-        failures: Array<{ rowNumber: number; registrationNumber: string; error: string }>;
-        credentials: StudentCredential[];
-      }>('/api/admin/students/bulk-commit', {
-        method: 'POST',
-        body: {
-          rows: bulkPreview.rows,
-          academicYearId: bulkYearId || null,
-          semesterId: bulkSemesterId || null,
-          sectionId: bulkSectionId || null,
-          updateExisting,
-        },
-      });
+      for (let offset = 0; offset < total; offset += batchSize) {
+        const res = await apiRequest<{
+          createdCount: number;
+          updatedCount: number;
+          skippedCount: number;
+          failures: Array<{ rowNumber: number; registrationNumber: string; error: string }>;
+          credentials: StudentCredential[];
+        }>('/api/admin/students/bulk-commit', {
+          method: 'POST',
+          body: {
+            rows: bulkPreview.rows.slice(offset, offset + batchSize),
+            academicYearId: bulkYearId || null,
+            semesterId: bulkSemesterId || null,
+            sectionId: bulkSectionId || null,
+            updateExisting,
+          },
+        });
+        createdCount += res.createdCount;
+        updatedCount += res.updatedCount;
+        skippedCount += res.skippedCount;
+        failures.push(...res.failures);
+        credentials.push(...res.credentials);
+        completed = Math.min(offset + batchSize, total);
+        setBulkProgress({ completed, total });
+      }
+
       showToast(
-        `Bulk import finished: ${res.createdCount} created, ${res.updatedCount} updated, ${res.skippedCount} skipped, ${res.failures.length} failed.`,
-        res.failures.length > 0 ? 'warning' : 'success'
+        `Bulk import finished: ${createdCount} created, ${updatedCount} updated, ${skippedCount} skipped, ${failures.length} failed.`,
+        failures.length > 0 ? 'warning' : 'success'
       );
       setBulkOpen(false);
       setBulkFile(null);
       setBulkPreview(null);
-      if (res.credentials.length > 0) {
-        setProvisionedCredentials(res.credentials);
+      if (credentials.length > 0) {
+        setProvisionedCredentials(credentials);
       }
       await loadStudents();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Bulk commit failed.', 'error');
+      setBulkPreview(null);
+      if (credentials.length > 0) {
+        setBulkOpen(false);
+        setProvisionedCredentials(credentials);
+      }
+      if (completed < total) {
+        showToast(
+          `Import stopped after ${completed} of ${total} rows: ${err instanceof Error ? err.message : 'Bulk commit failed.'} Some rows in the current batch may have been created; validate the file again before retrying.`,
+          'error'
+        );
+      } else {
+        showToast(err instanceof Error ? err.message : 'Bulk commit failed.', 'error');
+      }
     } finally {
+      setBulkProgress(null);
       setBulkBusy(false);
     }
   };
@@ -984,6 +1018,12 @@ export function AdminStudentsPage() {
                 <span>Update existing student records when duplicate registration numbers are found</span>
               </label>
 
+              {bulkProgress && (
+                <p className="rounded-lg bg-[#FDF9F2] px-3 py-2 text-xs text-[#6B6358]" role="status">
+                  Importing {bulkProgress.completed} of {bulkProgress.total} rows in small batches. Keep this window open.
+                </p>
+              )}
+
               <div className="max-h-60 overflow-y-auto border border-[#E8DFCF] rounded-xl">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead className="bg-[#FDF9F2] border-b border-[#E8DFCF] text-[#6B6358]">
@@ -1029,7 +1069,13 @@ export function AdminStudentsPage() {
                 </Button>
                 <Button disabled={bulkBusy} onClick={() => void handleBulkCommit()}>
                   <CheckCircle2 className="w-4 h-4" />
-                  <span>{bulkBusy ? 'Importing Cohort...' : 'Confirm & Commit Import'}</span>
+                  <span>
+                    {bulkProgress
+                      ? `Importing ${bulkProgress.completed}/${bulkProgress.total}...`
+                      : bulkBusy
+                        ? 'Working...'
+                        : 'Confirm & Commit Import'}
+                  </span>
                 </Button>
               </div>
             </div>
