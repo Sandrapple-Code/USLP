@@ -1141,7 +1141,7 @@ contentRouter.get('/lms/announcements', requireAuth, async (req: AuthedRequest, 
     req.query.includeArchived === 'true';
   let query = admin
     .from('announcements')
-    .select('*, subjects(code, name), profiles(full_name)')
+    .select('*, subjects(code, name), profiles!announcements_created_by_fkey(full_name)')
     .order('created_at', { ascending: false })
     .limit(40);
   if (!includeArchived) {
