@@ -56,6 +56,7 @@ academicsRouter.get('/student-overview', requireAuth, requireRole('student'), as
       admin
         .from('announcements')
         .select('*, subjects(code, name)')
+        .is('archived_at', null)
         .order('created_at', { ascending: false })
         .limit(8),
     ]);
@@ -77,6 +78,7 @@ academicsRouter.get('/student-overview', requireAuth, requireRole('student'), as
             .from('assignments')
             .select('id, title, description, due_date, max_marks, subject_id, subjects(code, name)')
             .in('subject_id', enrolledIds)
+            .is('archived_at', null)
             .order('due_date', { ascending: true })
             .limit(8)
         : Promise.resolve({ data: [] }),
@@ -203,6 +205,7 @@ academicsRouter.get('/teacher-overview', requireAuth, requireRole('teacher'), as
               .from('assignments')
               .select('id, title, due_date, max_marks, subjects(code, name)')
               .in('subject_id', assignedSubjectIds)
+              .is('archived_at', null)
               .order('due_date', { ascending: true })
               .limit(6)
           : Promise.resolve({ data: [] }),
@@ -211,6 +214,7 @@ academicsRouter.get('/teacher-overview', requireAuth, requireRole('teacher'), as
               .from('announcements')
               .select('id, title, body, priority, created_at, subjects(code, name)')
               .in('subject_id', assignedSubjectIds)
+              .is('archived_at', null)
               .order('created_at', { ascending: false })
               .limit(6)
           : Promise.resolve({ data: [] }),

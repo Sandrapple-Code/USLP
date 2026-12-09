@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Archive,
   FileAudio,
   Play,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
-  Trash2,
   Video,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -36,6 +37,7 @@ interface LectureRow {
   lecture_date: string;
   description?: string | null;
   video_url?: string | null;
+  archived_at?: string | null;
   academic_years?: { id: string; name: string } | null;
   semesters?: { id: string; name: string; number: number } | null;
   subjects?: { id: string; code: string; name: string } | null;
@@ -69,6 +71,8 @@ export function LecturesPage() {
   const [semesterFilter, setSemesterFilter] = useState('');
   const [subjectFilter, setSubjectFilter] = useState('');
   const [professorFilter, setProfessorFilter] = useState('');
+  const [includeArchived, setIncludeArchived] = useState(false);
+  const [archiveTarget, setArchiveTarget] = useState<LectureRow | null>(null);
 
   // Upload modal
   const [uploadOpen, setUploadOpen] = useState(false);
@@ -99,14 +103,16 @@ export function LecturesPage() {
   const loadLectures = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await apiRequest<{ lectures: LectureRow[] }>('/api/content/lectures');
+      const res = await apiRequest<{ lectures: LectureRow[] }>(
+        `/api/content/lectures${includeArchived && canManage ? '?includeArchived=true' : ''}`
+      );
       setLectures(res.lectures);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to load lectures.', 'error');
     } finally {
       setLoading(false);
     }
-  }, [showToast]);
+  }, [canManage, includeArchived, showToast]);
 
   useEffect(() => {
     void loadLectures();
@@ -219,13 +225,26 @@ export function LecturesPage() {
     void openPlayer(target, timestampSec);
   };
 
-  const handleDelete = async (lec: LectureRow) => {
+  const handleArchive = async () => {
+    if (!archiveTarget) return;
+    const target = archiveTarget;
     try {
-      await apiRequest(`/api/content/lectures/${lec.id}`, { method: 'DELETE' });
-      showToast(`Deleted "${lec.title}".`, 'neutral');
+      await apiRequest(`/api/content/lectures/${target.id}/archive`, { method: 'POST' });
+      setArchiveTarget(null);
+      showToast(`Archived "${target.title}".`, 'neutral');
       await loadLectures();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Delete failed.', 'error');
+      showToast(err instanceof Error ? err.message : 'Archive failed.', 'error');
+    }
+  };
+
+  const handleRestore = async (lec: LectureRow) => {
+    try {
+      await apiRequest(`/api/content/lectures/${lec.id}/restore`, { method: 'POST' });
+      showToast(`Restored "${lec.title}".`);
+      await loadLectures();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Restore failed.', 'error');
     }
   };
 
@@ -301,6 +320,17 @@ export function LecturesPage() {
             ))}
           </SelectField>
         </div>
+        {canManage && (
+          <label className="mt-3 inline-flex items-center gap-2 text-xs font-medium text-[#303030]">
+            <input
+              type="checkbox"
+              checked={includeArchived}
+              onChange={(e) => setIncludeArchived(e.target.checked)}
+              className="accent-[#B95A16]"
+            />
+            Include archived lectures
+          </label>
+        )}
       </Card>
 
       {/* Semantic Lecture & Timestamp Search */}
@@ -357,6 +387,7 @@ export function LecturesPage() {
                               <span className="tabular-nums">{lec.lecture_date}</span>
                             </div>
                             <h3 className="text-sm font-bold text-[#303030] mt-1.5">{lec.title}</h3>
+                            {lec.archived_at && <StatusText tone="neutral" label="Archived" />}
                             <p className="text-xs text-[#6B6358] mt-0.5">
                               Topic: {lec.topic}{lec.module_name ? ` · ${lec.module_name}` : ''}
                             </p>
@@ -388,10 +419,18 @@ export function LecturesPage() {
                                 <Button
                                   variant="ghost"
                                   className="min-h-[38px] px-2.5"
-                                  onClick={() => void handleDelete(lec)}
-                                  title="Delete lecture"
+                                  onClick={() =>
+                                    lec.archived_at
+                                      ? void handleRestore(lec)
+                                      : setArchiveTarget(lec)
+                                  }
+                                  title={lec.archived_at ? 'Restore lecture' : 'Archive lecture'}
                                 >
-                                  <Trash2 className="w-4 h-4 text-[#C0453A]" />
+                                  {lec.archived_at ? (
+                                    <RotateCcw className="w-4 h-4 text-[#2B6B41]" />
+                                  ) : (
+                                    <Archive className="w-4 h-4 text-[#A85314]" />
+                                  )}
                                 </Button>
                               )}
                             </div>
@@ -561,6 +600,33 @@ export function LecturesPage() {
                     ))}
                 </div>
               )}
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      <Modal
+        open={Boolean(archiveTarget)}
+        onClose={() => setArchiveTarget(null)}
+        title="Archive recorded lecture?"
+        subtitle="Students will no longer see this lecture or retrieve its transcript in semantic search. It can be restored later."
+        maxWidth="max-w-lg"
+      >
+        {archiveTarget && (
+          <div className="space-y-4">
+            <p className="text-sm text-[#303030]">
+              <span className="font-semibold">{archiveTarget.title}</span>
+              {archiveTarget.subjects && ` · ${archiveTarget.subjects.code} — ${archiveTarget.subjects.name}`}
+              {` · ${archiveTarget.professor_name}`}
+            </p>
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" onClick={() => setArchiveTarget(null)}>
+                Cancel
+              </Button>
+              <Button onClick={() => void handleArchive()}>
+                <Archive className="w-4 h-4" />
+                <span>Archive lecture</span>
+              </Button>
             </div>
           </div>
         )}

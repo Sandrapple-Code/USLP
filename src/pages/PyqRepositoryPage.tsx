@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Download, FileText, Plus, RefreshCw, Search, Trash2 } from 'lucide-react';
+import { Archive, Download, FileText, Plus, RefreshCw, RotateCcw, Search } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest, uploadFormDataWithProgress } from '../services/apiClient';
 import {
@@ -24,6 +24,7 @@ interface PyqRow {
   title: string;
   file_name: string;
   downloads: number;
+  archived_at?: string | null;
   subjects?: { id: string; code: string; name: string; department: string; semester_number: number } | null;
   semesters?: { id: string; name: string } | null;
   academic_years?: { id: string; name: string } | null;
@@ -40,6 +41,8 @@ export function PyqRepositoryPage() {
   const [subjectFilter, setSubjectFilter] = useState('');
   const [semesterFilter, setSemesterFilter] = useState('');
   const [examTypeFilter, setExamTypeFilter] = useState('');
+  const [includeArchived, setIncludeArchived] = useState(false);
+  const [archiveTarget, setArchiveTarget] = useState<PyqRow | null>(null);
 
   const [uploadOpen, setUploadOpen] = useState(false);
   const [file, setFile] = useState<File | null>(null);
@@ -57,14 +60,16 @@ export function PyqRepositoryPage() {
   const loadPyqs = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await apiRequest<{ pyqs: PyqRow[] }>('/api/content/pyqs');
+      const res = await apiRequest<{ pyqs: PyqRow[] }>(
+        `/api/content/pyqs${includeArchived && canManage ? '?includeArchived=true' : ''}`
+      );
       setPyqs(res.pyqs);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to load PYQ papers.', 'error');
     } finally {
       setLoading(false);
     }
-  }, [showToast]);
+  }, [canManage, includeArchived, showToast]);
 
   useEffect(() => {
     void loadPyqs();
@@ -130,13 +135,26 @@ export function PyqRepositoryPage() {
     }
   };
 
-  const handleDelete = async (p: PyqRow) => {
+  const handleArchive = async () => {
+    if (!archiveTarget) return;
+    const target = archiveTarget;
     try {
-      await apiRequest(`/api/content/pyqs/${p.id}`, { method: 'DELETE' });
-      showToast(`Deleted "${p.title}".`, 'neutral');
+      await apiRequest(`/api/content/pyqs/${target.id}/archive`, { method: 'POST' });
+      setArchiveTarget(null);
+      showToast(`Archived "${target.title}".`, 'neutral');
       await loadPyqs();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Delete failed.', 'error');
+      showToast(err instanceof Error ? err.message : 'Archive failed.', 'error');
+    }
+  };
+
+  const handleRestore = async (p: PyqRow) => {
+    try {
+      await apiRequest(`/api/content/pyqs/${p.id}/restore`, { method: 'POST' });
+      showToast(`Restored "${p.title}".`);
+      await loadPyqs();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Restore failed.', 'error');
     }
   };
 
@@ -197,6 +215,17 @@ export function PyqRepositoryPage() {
             <option value="Quiz">Quiz</option>
           </SelectField>
         </div>
+        {canManage && (
+          <label className="mt-3 inline-flex items-center gap-2 text-xs font-medium text-[#303030]">
+            <input
+              type="checkbox"
+              checked={includeArchived}
+              onChange={(e) => setIncludeArchived(e.target.checked)}
+              className="accent-[#B95A16]"
+            />
+            Include archived papers
+          </label>
+        )}
       </Card>
 
       {/* Semantic PYQ Question Search */}
@@ -228,6 +257,7 @@ export function PyqRepositoryPage() {
                     <span className="text-[11px] text-[#6B6358] tabular-nums">{p.downloads} downloads</span>
                   </div>
                   <h3 className="text-sm font-bold text-[#303030] mt-1.5">{p.title}</h3>
+                  {p.archived_at && <p className="text-[11px] font-semibold text-[#6B6358]">Archived</p>}
                   <p className="text-xs text-[#6B6358] mt-0.5">{p.subjects?.name}</p>
                   <p className="text-[11px] text-[#6B6358] mt-1 truncate">{p.file_name}</p>
                 </div>
@@ -239,8 +269,17 @@ export function PyqRepositoryPage() {
                       <span>View / Download PDF</span>
                     </Button>
                     {canManage && (
-                      <Button variant="ghost" className="min-h-[38px] px-2.5" onClick={() => void handleDelete(p)}>
-                        <Trash2 className="w-4 h-4 text-[#C0453A]" />
+                      <Button
+                        variant="ghost"
+                        className="min-h-[38px] px-2.5"
+                        onClick={() => p.archived_at ? void handleRestore(p) : setArchiveTarget(p)}
+                        title={p.archived_at ? 'Restore paper' : 'Archive paper'}
+                      >
+                        {p.archived_at ? (
+                          <RotateCcw className="w-4 h-4 text-[#2B6B41]" />
+                        ) : (
+                          <Archive className="w-4 h-4 text-[#A85314]" />
+                        )}
                       </Button>
                     )}
                   </div>
@@ -251,6 +290,32 @@ export function PyqRepositoryPage() {
       )}
 
       {/* Upload PYQ Modal */}
+      <Modal
+        open={Boolean(archiveTarget)}
+        onClose={() => setArchiveTarget(null)}
+        title="Archive question paper?"
+        subtitle="Students will no longer see this paper or retrieve it in semantic search. It can be restored later."
+        maxWidth="max-w-lg"
+      >
+        {archiveTarget && (
+          <div className="space-y-4">
+            <p className="text-sm text-[#303030]">
+              <span className="font-semibold">{archiveTarget.title}</span>
+              {` · ${archiveTarget.subjects?.code ?? 'Unknown subject'} · ${archiveTarget.exam_year} ${archiveTarget.exam_type}`}
+            </p>
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" onClick={() => setArchiveTarget(null)}>
+                Cancel
+              </Button>
+              <Button onClick={() => void handleArchive()}>
+                <Archive className="w-4 h-4" />
+                <span>Archive paper</span>
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
       <Modal open={uploadOpen} onClose={() => setUploadOpen(false)} title="Upload Previous Year Question Paper">
         <form onSubmit={handleUpload} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

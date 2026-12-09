@@ -6,9 +6,11 @@ import {
   Download,
   FileUp,
   Plus,
+  Pencil,
   RefreshCw,
   Replace,
-  Trash2,
+  Archive,
+  RotateCcw,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest, uploadFormDataWithProgress } from '../services/apiClient';
@@ -39,6 +41,7 @@ interface CourseMaterialRow {
   file_size_bytes: number;
   version: number;
   created_at: string;
+  archived_at?: string | null;
   subjects?: { id: string; code: string; name: string; credits: number } | null;
   semesters?: { id?: string; name: string } | null;
   documents?: { id: string; processing_status: string; chunk_count: number } | null;
@@ -52,6 +55,7 @@ interface AssignmentRow {
   due_date: string;
   max_marks: number;
   instruction_file_name?: string | null;
+  archived_at?: string | null;
   subjects?: { id: string; code: string; name: string } | null;
 }
 
@@ -69,21 +73,35 @@ interface SubmissionRow {
 
 interface AnnouncementRow {
   id: string;
+  subject_id?: string | null;
   title: string;
   body: string;
   priority: string;
   created_at: string;
+  archived_at?: string | null;
   subjects?: { code: string; name: string } | null;
   profiles?: { full_name: string } | null;
+}
+
+function toLocalDateTimeInput(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 }
 
 export function LmsMaterialsPage() {
   const { user, structure, showToast } = useAuth();
   const canManage = user?.role === 'admin' || user?.role === 'teacher';
+  const canManageAnnouncement = (announcement: AnnouncementRow) =>
+    user?.role === 'admin' ||
+    (user?.role === 'teacher' &&
+      Boolean(announcement.subject_id) &&
+      user.assignedSubjectIds.includes(announcement.subject_id ?? ''));
 
   const [tab, setTab] = useState<'materials' | 'assignments' | 'announcements'>('materials');
   const [selectedSubjectId, setSelectedSubjectId] = useState<string>('');
   const [selectedSemesterId, setSelectedSemesterId] = useState<string>('');
+  const [includeArchived, setIncludeArchived] = useState(false);
   const [materials, setMaterials] = useState<CourseMaterialRow[]>([]);
   const [assignments, setAssignments] = useState<AssignmentRow[]>([]);
   const [submissions, setSubmissions] = useState<SubmissionRow[]>([]);
@@ -93,6 +111,11 @@ export function LmsMaterialsPage() {
   // Modals
   const [uploadMatOpen, setUploadMatOpen] = useState(false);
   const [replaceTarget, setReplaceTarget] = useState<CourseMaterialRow | null>(null);
+  const [archiveTarget, setArchiveTarget] = useState<CourseMaterialRow | null>(null);
+  const [assignmentArchiveTarget, setAssignmentArchiveTarget] = useState<AssignmentRow | null>(null);
+  const [announcementArchiveTarget, setAnnouncementArchiveTarget] = useState<AnnouncementRow | null>(null);
+  const [editAssignmentTarget, setEditAssignmentTarget] = useState<AssignmentRow | null>(null);
+  const [editAnnouncementTarget, setEditAnnouncementTarget] = useState<AnnouncementRow | null>(null);
   const [asgModalOpen, setAsgModalOpen] = useState(false);
   const [annModalOpen, setAnnModalOpen] = useState(false);
   const [submitTarget, setSubmitTarget] = useState<AssignmentRow | null>(null);
@@ -126,14 +149,31 @@ export function LmsMaterialsPage() {
     priority: 'Normal',
   });
   const [gradeForm, setGradeForm] = useState({ marksAwarded: '', feedback: '' });
+  const [assignmentEditForm, setAssignmentEditForm] = useState({
+    title: '',
+    description: '',
+    dueDate: '',
+    maxMarks: '',
+  });
+  const [announcementEditForm, setAnnouncementEditForm] = useState({
+    title: '',
+    body: '',
+    priority: 'Normal',
+  });
 
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
       const [mRes, aRes, annRes] = await Promise.all([
-        apiRequest<{ materials: CourseMaterialRow[] }>('/api/content/lms/materials'),
-        apiRequest<{ assignments: AssignmentRow[]; submissions: SubmissionRow[] }>('/api/content/lms/assignments'),
-        apiRequest<{ announcements: AnnouncementRow[] }>('/api/content/lms/announcements'),
+        apiRequest<{ materials: CourseMaterialRow[] }>(
+          `/api/content/lms/materials${includeArchived && canManage ? '?includeArchived=true' : ''}`
+        ),
+        apiRequest<{ assignments: AssignmentRow[]; submissions: SubmissionRow[] }>(
+          `/api/content/lms/assignments${includeArchived && canManage ? '?includeArchived=true' : ''}`
+        ),
+        apiRequest<{ announcements: AnnouncementRow[] }>(
+          `/api/content/lms/announcements${includeArchived && canManage ? '?includeArchived=true' : ''}`
+        ),
       ]);
       setMaterials(mRes.materials);
       setAssignments(aRes.assignments);
@@ -144,7 +184,7 @@ export function LmsMaterialsPage() {
     } finally {
       setLoading(false);
     }
-  }, [showToast]);
+  }, [canManage, includeArchived, showToast]);
 
   useEffect(() => {
     void loadAll();
@@ -230,13 +270,32 @@ export function LmsMaterialsPage() {
     }
   };
 
-  const handleDeleteMaterial = async (m: CourseMaterialRow) => {
+  const handleArchiveMaterial = async () => {
+    if (!archiveTarget) return;
+    const target = archiveTarget;
+    setBusy(true);
     try {
-      await apiRequest(`/api/content/lms/materials/${m.id}`, { method: 'DELETE' });
-      showToast(`Deleted "${m.title}".`, 'neutral');
+      await apiRequest(`/api/content/lms/materials/${target.id}/archive`, { method: 'POST' });
+      setArchiveTarget(null);
+      showToast(`Archived "${target.title}".`, 'neutral');
       await loadAll();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Delete failed.', 'error');
+      showToast(err instanceof Error ? err.message : 'Archive failed.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRestoreMaterial = async (m: CourseMaterialRow) => {
+    setBusy(true);
+    try {
+      await apiRequest(`/api/content/lms/materials/${m.id}/restore`, { method: 'POST' });
+      showToast(`Restored "${m.title}".`);
+      await loadAll();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Restore failed.', 'error');
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -363,6 +422,131 @@ export function LmsMaterialsPage() {
     }
   };
 
+  const openAssignmentEditor = (assignment: AssignmentRow) => {
+    setAssignmentEditForm({
+      title: assignment.title,
+      description: assignment.description,
+      dueDate: toLocalDateTimeInput(assignment.due_date),
+      maxMarks: String(assignment.max_marks),
+    });
+    setEditAssignmentTarget(assignment);
+  };
+
+  const handleSaveAssignmentEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editAssignmentTarget) return;
+    const dueDate = new Date(assignmentEditForm.dueDate);
+    if (Number.isNaN(dueDate.getTime())) {
+      showToast('Choose a valid assignment due date.', 'warning');
+      return;
+    }
+
+    setBusy(true);
+    try {
+      await apiRequest(`/api/content/lms/assignments/${editAssignmentTarget.id}`, {
+        method: 'PATCH',
+        body: {
+          ...assignmentEditForm,
+          dueDate: dueDate.toISOString(),
+          maxMarks: Number(assignmentEditForm.maxMarks),
+        },
+      });
+      setEditAssignmentTarget(null);
+      showToast(`Updated "${assignmentEditForm.title}".`);
+      await loadAll();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Assignment update failed.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleArchiveAssignment = async () => {
+    if (!assignmentArchiveTarget) return;
+    const target = assignmentArchiveTarget;
+    setBusy(true);
+    try {
+      await apiRequest(`/api/content/lms/assignments/${target.id}/archive`, { method: 'POST' });
+      setAssignmentArchiveTarget(null);
+      showToast(`Archived "${target.title}".`, 'neutral');
+      await loadAll();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Assignment archive failed.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRestoreAssignment = async (assignment: AssignmentRow) => {
+    setBusy(true);
+    try {
+      await apiRequest(`/api/content/lms/assignments/${assignment.id}/restore`, { method: 'POST' });
+      showToast(`Restored "${assignment.title}".`);
+      await loadAll();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Assignment restore failed.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openAnnouncementEditor = (announcement: AnnouncementRow) => {
+    setAnnouncementEditForm({
+      title: announcement.title,
+      body: announcement.body,
+      priority: announcement.priority,
+    });
+    setEditAnnouncementTarget(announcement);
+  };
+
+  const handleSaveAnnouncementEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editAnnouncementTarget) return;
+    setBusy(true);
+    try {
+      await apiRequest(`/api/content/lms/announcements/${editAnnouncementTarget.id}`, {
+        method: 'PATCH',
+        body: announcementEditForm,
+      });
+      setEditAnnouncementTarget(null);
+      showToast(`Updated "${announcementEditForm.title}".`);
+      await loadAll();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Announcement update failed.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleArchiveAnnouncement = async () => {
+    if (!announcementArchiveTarget) return;
+    const target = announcementArchiveTarget;
+    setBusy(true);
+    try {
+      await apiRequest(`/api/content/lms/announcements/${target.id}/archive`, { method: 'POST' });
+      setAnnouncementArchiveTarget(null);
+      showToast(`Archived "${target.title}".`, 'neutral');
+      await loadAll();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Announcement archive failed.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRestoreAnnouncement = async (announcement: AnnouncementRow) => {
+    setBusy(true);
+    try {
+      await apiRequest(`/api/content/lms/announcements/${announcement.id}/restore`, { method: 'POST' });
+      showToast(`Restored "${announcement.title}".`);
+      await loadAll();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Announcement restore failed.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -450,6 +634,17 @@ export function LmsMaterialsPage() {
               </option>
             ))}
           </select>
+          {canManage && (
+            <label className="min-h-[40px] flex items-center gap-2 text-xs font-medium text-[#303030]">
+              <input
+                type="checkbox"
+                checked={includeArchived}
+                onChange={(e) => setIncludeArchived(e.target.checked)}
+                className="accent-[#B95A16]"
+              />
+              Include archived
+            </label>
+          )}
         </div>
       </div>
 
@@ -492,6 +687,9 @@ export function LmsMaterialsPage() {
                                 <span className="text-[11px] font-semibold text-[#6B6358]">
                                   v{mat.version} · {mat.material_type}
                                 </span>
+                                {mat.archived_at && (
+                                  <StatusText tone="neutral" label="Archived" />
+                                )}
                               </div>
                               <p className="text-xs text-[#6B6358] mt-0.5 truncate">
                                 {mat.file_name} ({(mat.file_size_bytes / 1024).toFixed(0)} KB)
@@ -508,27 +706,38 @@ export function LmsMaterialsPage() {
                                 <span>View / Download</span>
                               </Button>
                               {canManage && (
-                                <>
+                                <div className="flex items-center gap-2">
+                                  {!mat.archived_at && (
+                                    <Button
+                                      variant="ghost"
+                                      className="min-h-[38px] px-2.5"
+                                      title="Replace file with a new version"
+                                      onClick={() => {
+                                        setFile(null);
+                                        setReplaceTarget(mat);
+                                      }}
+                                    >
+                                      <Replace className="w-4 h-4 text-[#C96B25]" />
+                                    </Button>
+                                  )}
                                   <Button
                                     variant="ghost"
                                     className="min-h-[38px] px-2.5"
-                                    title="Replace file with a new version"
-                                    onClick={() => {
-                                      setFile(null);
-                                      setReplaceTarget(mat);
-                                    }}
+                                    title={mat.archived_at ? 'Restore material' : 'Archive material'}
+                                    onClick={() =>
+                                      mat.archived_at
+                                        ? void handleRestoreMaterial(mat)
+                                        : setArchiveTarget(mat)
+                                    }
+                                    disabled={busy}
                                   >
-                                    <Replace className="w-4 h-4 text-[#C96B25]" />
+                                    {mat.archived_at ? (
+                                      <RotateCcw className="w-4 h-4 text-[#2B6B41]" />
+                                    ) : (
+                                      <Archive className="w-4 h-4 text-[#A85314]" />
+                                    )}
                                   </Button>
-                                  <Button
-                                    variant="ghost"
-                                    className="min-h-[38px] px-2.5"
-                                    title="Delete material"
-                                    onClick={() => void handleDeleteMaterial(mat)}
-                                  >
-                                    <Trash2 className="w-4 h-4 text-[#C0453A]" />
-                                  </Button>
-                                </>
+                                </div>
                               )}
                             </div>
                           </div>
@@ -564,7 +773,10 @@ export function LmsMaterialsPage() {
                         <span className="text-xs font-bold text-[#A85314]">
                           {asg.subjects?.code} · Max {asg.max_marks} Marks · Due {new Date(asg.due_date).toLocaleDateString()}
                         </span>
-                        <h3 className="text-base font-bold text-[#303030] mt-1">{asg.title}</h3>
+                        <div className="mt-1 flex items-center gap-2 flex-wrap">
+                          <h3 className="text-base font-bold text-[#303030]">{asg.title}</h3>
+                          {asg.archived_at && <StatusText tone="neutral" label="Archived" />}
+                        </div>
                         <p className="text-xs text-[#6B6358] mt-1">{asg.description}</p>
                         {asg.instruction_file_name && (
                           <button
@@ -588,6 +800,36 @@ export function LmsMaterialsPage() {
                           <FileUp className="w-4 h-4" />
                           <span>{mySub ? 'Resubmit Work' : 'Upload Submission'}</span>
                         </Button>
+                      )}
+                      {canManage && (
+                        <div className="flex items-center gap-1 shrink-0">
+                          <Button
+                            variant="ghost"
+                            className="min-h-[38px] px-2.5"
+                            title="Edit assignment"
+                            onClick={() => openAssignmentEditor(asg)}
+                            disabled={busy}
+                          >
+                            <Pencil className="w-4 h-4 text-[#C96B25]" />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            className="min-h-[38px] px-2.5"
+                            title={asg.archived_at ? 'Restore assignment' : 'Archive assignment'}
+                            onClick={() =>
+                              asg.archived_at
+                                ? void handleRestoreAssignment(asg)
+                                : setAssignmentArchiveTarget(asg)
+                            }
+                            disabled={busy}
+                          >
+                            {asg.archived_at ? (
+                              <RotateCcw className="w-4 h-4 text-[#2B6B41]" />
+                            ) : (
+                              <Archive className="w-4 h-4 text-[#A85314]" />
+                            )}
+                          </Button>
+                        </div>
                       )}
                     </div>
 
@@ -677,11 +919,46 @@ export function LmsMaterialsPage() {
             <div className="space-y-3">
               {announcements.map((a) => (
                 <div key={a.id} className="rounded-xl bg-[#FDF9F2] border border-[#E8DFCF] p-4">
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="font-bold text-[#A85314]">
-                      {a.subjects ? `${a.subjects.code} — ${a.subjects.name}` : 'Institution-Wide'} · {a.priority}
-                    </span>
-                    <span className="text-[#6B6358]">{new Date(a.created_at).toLocaleString()}</span>
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap text-xs">
+                        <span className="font-bold text-[#A85314]">
+                          {a.subjects ? `${a.subjects.code} — ${a.subjects.name}` : 'Institution-Wide'} · {a.priority}
+                        </span>
+                        {a.archived_at && <StatusText tone="neutral" label="Archived" />}
+                      </div>
+                      <span className="text-xs text-[#6B6358]">{new Date(a.created_at).toLocaleString()}</span>
+                    </div>
+                    {canManageAnnouncement(a) && (
+                      <div className="flex items-center gap-1 shrink-0">
+                        <Button
+                          variant="ghost"
+                          className="min-h-[34px] px-2"
+                          title="Edit announcement"
+                          onClick={() => openAnnouncementEditor(a)}
+                          disabled={busy}
+                        >
+                          <Pencil className="w-4 h-4 text-[#C96B25]" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          className="min-h-[34px] px-2"
+                          title={a.archived_at ? 'Restore announcement' : 'Archive announcement'}
+                          onClick={() =>
+                            a.archived_at
+                              ? void handleRestoreAnnouncement(a)
+                              : setAnnouncementArchiveTarget(a)
+                          }
+                          disabled={busy}
+                        >
+                          {a.archived_at ? (
+                            <RotateCcw className="w-4 h-4 text-[#2B6B41]" />
+                          ) : (
+                            <Archive className="w-4 h-4 text-[#A85314]" />
+                          )}
+                        </Button>
+                      </div>
+                    )}
                   </div>
                   <h3 className="text-sm font-bold text-[#303030] mt-1">{a.title}</h3>
                   <p className="text-xs text-[#6B6358] mt-1 leading-relaxed">{a.body}</p>
@@ -751,6 +1028,199 @@ export function LmsMaterialsPage() {
           <div className="flex justify-end gap-2">
             <Button variant="secondary" onClick={() => setReplaceTarget(null)}>Cancel</Button>
             <Button type="submit" disabled={busy || !file}>{busy ? 'Updating...' : 'Update Material'}</Button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal
+        open={Boolean(archiveTarget)}
+        onClose={() => {
+          if (!busy) setArchiveTarget(null);
+        }}
+        title="Archive course material?"
+        subtitle="This removes the material from normal student listings and semantic search. It can be restored later."
+        maxWidth="max-w-lg"
+      >
+        {archiveTarget && (
+          <div className="space-y-4">
+            <p className="text-sm text-[#303030]">
+              <span className="font-semibold">{archiveTarget.title}</span>
+              {archiveTarget.subjects && ` · ${archiveTarget.subjects.code} — ${archiveTarget.subjects.name}`}
+            </p>
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" onClick={() => setArchiveTarget(null)} disabled={busy}>
+                Cancel
+              </Button>
+              <Button onClick={() => void handleArchiveMaterial()} disabled={busy}>
+                <Archive className="w-4 h-4" />
+                <span>{busy ? 'Archiving...' : 'Archive material'}</span>
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      <Modal
+        open={Boolean(assignmentArchiveTarget)}
+        onClose={() => {
+          if (!busy) setAssignmentArchiveTarget(null);
+        }}
+        title="Archive assignment?"
+        subtitle="Students will no longer see it or submit new work. Existing submissions and grades are preserved."
+        maxWidth="max-w-lg"
+      >
+        {assignmentArchiveTarget && (
+          <div className="space-y-4">
+            <p className="text-sm text-[#303030]">
+              <span className="font-semibold">{assignmentArchiveTarget.title}</span>
+              {assignmentArchiveTarget.subjects && ` · ${assignmentArchiveTarget.subjects.code}`}
+            </p>
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" onClick={() => setAssignmentArchiveTarget(null)} disabled={busy}>
+                Cancel
+              </Button>
+              <Button onClick={() => void handleArchiveAssignment()} disabled={busy}>
+                <Archive className="w-4 h-4" />
+                <span>{busy ? 'Archiving...' : 'Archive assignment'}</span>
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      <Modal
+        open={Boolean(announcementArchiveTarget)}
+        onClose={() => {
+          if (!busy) setAnnouncementArchiveTarget(null);
+        }}
+        title="Archive announcement?"
+        subtitle="The announcement will be hidden from regular student and staff feeds. It can be restored later."
+        maxWidth="max-w-lg"
+      >
+        {announcementArchiveTarget && (
+          <div className="space-y-4">
+            <p className="text-sm text-[#303030]">
+              <span className="font-semibold">{announcementArchiveTarget.title}</span>
+              {` · ${announcementArchiveTarget.subjects?.code ?? 'Institution-wide'}`}
+            </p>
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" onClick={() => setAnnouncementArchiveTarget(null)} disabled={busy}>
+                Cancel
+              </Button>
+              <Button onClick={() => void handleArchiveAnnouncement()} disabled={busy}>
+                <Archive className="w-4 h-4" />
+                <span>{busy ? 'Archiving...' : 'Archive announcement'}</span>
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      <Modal
+        open={Boolean(editAssignmentTarget)}
+        onClose={() => {
+          if (!busy) setEditAssignmentTarget(null);
+        }}
+        title={`Edit "${editAssignmentTarget?.title ?? 'assignment'}"`}
+      >
+        <form onSubmit={handleSaveAssignmentEdit} className="space-y-4">
+          <InputField
+            id="asg-edit-title"
+            label="Assignment Title"
+            value={assignmentEditForm.title}
+            onChange={(e) => setAssignmentEditForm({ ...assignmentEditForm, title: e.target.value })}
+            required
+          />
+          <div>
+            <label htmlFor="asg-edit-description" className="text-xs font-semibold text-[#303030] block mb-1.5">
+              Instructions
+            </label>
+            <textarea
+              id="asg-edit-description"
+              rows={4}
+              value={assignmentEditForm.description}
+              onChange={(e) => setAssignmentEditForm({ ...assignmentEditForm, description: e.target.value })}
+              required
+              className="w-full rounded-xl bg-[#FFFCF7] border border-[#DDD1BE] p-3 text-sm"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <InputField
+              id="asg-edit-due"
+              label="Due Date"
+              type="datetime-local"
+              value={assignmentEditForm.dueDate}
+              onChange={(e) => setAssignmentEditForm({ ...assignmentEditForm, dueDate: e.target.value })}
+              required
+            />
+            <InputField
+              id="asg-edit-max"
+              label="Max Marks"
+              type="number"
+              min={0.01}
+              max={100}
+              step="0.01"
+              value={assignmentEditForm.maxMarks}
+              onChange={(e) => setAssignmentEditForm({ ...assignmentEditForm, maxMarks: e.target.value })}
+              required
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" onClick={() => setEditAssignmentTarget(null)} disabled={busy}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={busy}>
+              {busy ? 'Saving...' : 'Save Assignment'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal
+        open={Boolean(editAnnouncementTarget)}
+        onClose={() => {
+          if (!busy) setEditAnnouncementTarget(null);
+        }}
+        title={`Edit "${editAnnouncementTarget?.title ?? 'announcement'}"`}
+      >
+        <form onSubmit={handleSaveAnnouncementEdit} className="space-y-4">
+          <InputField
+            id="ann-edit-title"
+            label="Headline"
+            value={announcementEditForm.title}
+            onChange={(e) => setAnnouncementEditForm({ ...announcementEditForm, title: e.target.value })}
+            required
+          />
+          <SelectField
+            id="ann-edit-priority"
+            label="Priority"
+            value={announcementEditForm.priority}
+            onChange={(e) => setAnnouncementEditForm({ ...announcementEditForm, priority: e.target.value })}
+          >
+            <option value="Normal">Normal</option>
+            <option value="Important">Important</option>
+            <option value="Urgent">Urgent</option>
+          </SelectField>
+          <div>
+            <label htmlFor="ann-edit-body" className="text-xs font-semibold text-[#303030] block mb-1.5">
+              Message
+            </label>
+            <textarea
+              id="ann-edit-body"
+              rows={5}
+              value={announcementEditForm.body}
+              onChange={(e) => setAnnouncementEditForm({ ...announcementEditForm, body: e.target.value })}
+              required
+              className="w-full rounded-xl bg-[#FFFCF7] border border-[#DDD1BE] p-3 text-sm"
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" onClick={() => setEditAnnouncementTarget(null)} disabled={busy}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={busy}>
+              {busy ? 'Saving...' : 'Save Announcement'}
+            </Button>
           </div>
         </form>
       </Modal>

@@ -1,4 +1,5 @@
-import express from 'express';
+import express, { type Response } from 'express';
+import { z } from 'zod';
 import { getSupabaseAdmin } from '../config/supabase.ts';
 import {
   type AuthedRequest,
@@ -36,18 +37,31 @@ function isValidHttpUrl(raw: string): boolean {
   }
 }
 
+function rejectPermanentContentDelete(res: Response): void {
+  res.status(409).json({
+    error: 'Permanent deletion is disabled until dependency-aware storage cleanup is available. Archive this record instead.',
+  });
+}
+
 // ============================================================================
 // RECORDED LECTURES (Year -> Semester -> Subject -> Professor -> Lectures)
 // ============================================================================
 contentRouter.get('/lectures', requireAuth, async (req: AuthedRequest, res) => {
   try {
     const admin = getSupabaseAdmin()!;
+    const includeArchived =
+      (req.user!.role === 'admin' || req.user!.role === 'teacher') &&
+      req.query.includeArchived === 'true';
     let query = admin
       .from('lectures')
       .select(
         '*, academic_years(id, name), semesters(id, name, number), subjects(id, code, name), documents(id, processing_status, chunk_count, error_message)'
       )
       .order('lecture_date', { ascending: false });
+
+    if (!includeArchived) {
+      query = query.is('archived_at', null);
+    }
 
     if (req.user!.role === 'teacher') {
       if (req.user!.assignedSubjectIds.length === 0) {
@@ -79,11 +93,15 @@ contentRouter.get('/lectures/:id/transcript', requireAuth, async (req: AuthedReq
     const admin = getSupabaseAdmin()!;
     const { data: lec, error } = await admin
       .from('lectures')
-      .select('id, subject_id, title, storage_bucket, storage_path, video_url')
+      .select('id, subject_id, title, storage_bucket, storage_path, video_url, archived_at')
       .eq('id', req.params.id)
       .single();
 
     if (error || !lec) {
+      res.status(404).json({ error: 'Lecture not found.' });
+      return;
+    }
+    if (lec.archived_at && req.user!.role === 'student') {
       res.status(404).json({ error: 'Lecture not found.' });
       return;
     }
@@ -291,45 +309,8 @@ contentRouter.post(
   }
 );
 
-contentRouter.delete('/lectures/:id', requireAuth, requireRole('admin', 'teacher'), async (req: AuthedRequest, res) => {
-  try {
-    const admin = getSupabaseAdmin()!;
-    const { data: lec, error } = await admin
-      .from('lectures')
-      .select('*')
-      .eq('id', req.params.id)
-      .single();
-
-    if (error || !lec) {
-      res.status(404).json({ error: 'Lecture not found.' });
-      return;
-    }
-    if (!canManageSubject(req.user!, lec.subject_id)) {
-      res.status(403).json({ error: 'Access denied.' });
-      return;
-    }
-
-    if (lec.document_id) {
-      await purgeDocumentVectors(lec.document_id);
-      await admin.from('documents').delete().eq('id', lec.document_id);
-    }
-    if (lec.storage_bucket && lec.storage_path) {
-      await deleteFromSupabaseStorage(lec.storage_bucket, lec.storage_path);
-    }
-    await admin.from('lectures').delete().eq('id', lec.id);
-
-    await logAuditEvent({
-      actor: req.user,
-      action: 'DELETE_LECTURE',
-      entityType: 'lecture',
-      entityId: lec.id,
-      summary: `Deleted recorded lecture "${lec.title}" and purged vector embeddings`,
-    });
-
-    res.json({ ok: true });
-  } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to delete lecture.' });
-  }
+contentRouter.delete('/lectures/:id', requireAuth, requireRole('admin', 'teacher'), (_req, res) => {
+  rejectPermanentContentDelete(res);
 });
 
 // ============================================================================
@@ -338,11 +319,18 @@ contentRouter.delete('/lectures/:id', requireAuth, requireRole('admin', 'teacher
 contentRouter.get('/lms/materials', requireAuth, async (req: AuthedRequest, res) => {
   try {
     const admin = getSupabaseAdmin()!;
+    const includeArchived =
+      (req.user!.role === 'admin' || req.user!.role === 'teacher') &&
+      req.query.includeArchived === 'true';
     let query = admin
       .from('course_materials')
       .select('*, subjects(id, code, name, credits), semesters(id, name, number), academic_years(id, name), documents(id, processing_status, chunk_count, error_message)')
       .order('module_number')
       .order('created_at', { ascending: false });
+
+    if (!includeArchived) {
+      query = query.is('archived_at', null);
+    }
 
     if (req.user!.role === 'teacher') {
       if (req.user!.assignedSubjectIds.length === 0) {
@@ -582,44 +570,236 @@ contentRouter.put(
   }
 );
 
-contentRouter.delete('/lms/materials/:id', requireAuth, requireRole('admin', 'teacher'), async (req: AuthedRequest, res) => {
+contentRouter.delete('/lms/materials/:id', requireAuth, requireRole('admin', 'teacher'), (_req, res) => {
+  rejectPermanentContentDelete(res);
+});
+
+type ArchivableContentEntity = 'course_material' | 'lecture' | 'pyq_paper';
+
+async function setContentRecordArchiveState(
+  req: AuthedRequest,
+  res: Response,
+  entityType: ArchivableContentEntity,
+  archived: boolean
+): Promise<void> {
   try {
     const admin = getSupabaseAdmin()!;
-    const { data: mat, error } = await admin
-      .from('course_materials')
-      .select('*')
-      .eq('id', req.params.id)
-      .single();
+    let subjectId: string | null = null;
+    let findError: string | null = null;
 
-    if (error || !mat) {
-      res.status(404).json({ error: 'Material not found.' });
+    if (entityType === 'course_material') {
+      const { data, error } = await admin
+        .from('course_materials')
+        .select('subject_id')
+        .eq('id', req.params.id)
+        .maybeSingle();
+      subjectId = data?.subject_id ?? null;
+      findError = error?.message ?? null;
+    } else if (entityType === 'lecture') {
+      const { data, error } = await admin
+        .from('lectures')
+        .select('subject_id')
+        .eq('id', req.params.id)
+        .maybeSingle();
+      subjectId = data?.subject_id ?? null;
+      findError = error?.message ?? null;
+    } else {
+      const { data, error } = await admin
+        .from('pyq_papers')
+        .select('subject_id')
+        .eq('id', req.params.id)
+        .maybeSingle();
+      subjectId = data?.subject_id ?? null;
+      findError = error?.message ?? null;
+    }
+
+    if (findError) {
+      res.status(500).json({ error: findError });
       return;
     }
-    if (!canManageSubject(req.user!, mat.subject_id)) {
+    if (!subjectId) {
+      res.status(404).json({ error: 'Content record not found.' });
+      return;
+    }
+    if (!canManageSubject(req.user!, subjectId)) {
       res.status(403).json({ error: 'Access denied.' });
       return;
     }
 
-    if (mat.document_id) {
-      await purgeDocumentVectors(mat.document_id);
-      await admin.from('documents').delete().eq('id', mat.document_id);
-    }
-    await deleteFromSupabaseStorage(mat.storage_bucket, mat.storage_path);
-    await admin.from('course_materials').delete().eq('id', mat.id);
-
-    await logAuditEvent({
-      actor: req.user,
-      action: 'DELETE_LMS_MATERIAL',
-      entityType: 'course_material',
-      entityId: mat.id,
-      summary: `Deleted LMS material "${mat.title}" and purged pgvector embeddings`,
+    const { data, error } = await admin.rpc('set_content_record_archived', {
+      p_entity_type: entityType,
+      p_entity_id: req.params.id,
+      p_actor_id: req.user!.id,
+      p_archived: archived,
     });
 
-    res.json({ ok: true });
+    if (error) {
+      res.status(error.code === 'P0002' ? 404 : 500).json({ error: error.message });
+      return;
+    }
+
+    res.json(data);
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Delete failed.' });
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Archive operation failed.' });
   }
+}
+
+function registerContentArchiveRoutes(path: string, entityType: ArchivableContentEntity): void {
+  contentRouter.post(
+    `${path}/:id/archive`,
+    requireAuth,
+    requireRole('admin', 'teacher'),
+    async (req: AuthedRequest, res) =>
+      setContentRecordArchiveState(req, res, entityType, true)
+  );
+  contentRouter.post(
+    `${path}/:id/restore`,
+    requireAuth,
+    requireRole('admin', 'teacher'),
+    async (req: AuthedRequest, res) =>
+      setContentRecordArchiveState(req, res, entityType, false)
+  );
+}
+
+registerContentArchiveRoutes('/lms/materials', 'course_material');
+registerContentArchiveRoutes('/lectures', 'lecture');
+registerContentArchiveRoutes('/pyqs', 'pyq_paper');
+
+type ArchivableLmsEntity = 'assignment' | 'announcement';
+
+const assignmentMetadataSchema = z.object({
+  title: z.string().trim().min(1).max(200),
+  description: z.string().trim().min(1).max(10000),
+  dueDate: z.string().datetime(),
+  maxMarks: z.number().finite().positive().max(100),
 });
+
+const announcementMetadataSchema = z.object({
+  title: z.string().trim().min(1).max(200),
+  body: z.string().trim().min(1).max(10000),
+  priority: z.enum(['Normal', 'Important', 'Urgent']),
+});
+
+async function setLmsRecordArchiveState(
+  req: AuthedRequest,
+  res: Response,
+  entityType: ArchivableLmsEntity,
+  archived: boolean
+): Promise<void> {
+  try {
+    const admin = getSupabaseAdmin()!;
+    const table = entityType === 'assignment' ? 'assignments' : 'announcements';
+    const { data: record, error: findError } = await admin
+      .from(table)
+      .select('subject_id')
+      .eq('id', req.params.id)
+      .maybeSingle();
+
+    if (findError) {
+      res.status(500).json({ error: findError.message });
+      return;
+    }
+    if (!record) {
+      res.status(404).json({ error: 'LMS record not found.' });
+      return;
+    }
+    if (
+      req.user!.role !== 'admin' &&
+      (!record.subject_id || !canManageSubject(req.user!, record.subject_id))
+    ) {
+      res.status(403).json({ error: 'Access denied.' });
+      return;
+    }
+
+    const { data, error } = await admin.rpc('set_lms_record_archived', {
+      p_entity_type: entityType,
+      p_entity_id: req.params.id,
+      p_actor_id: req.user!.id,
+      p_archived: archived,
+    });
+
+    if (error) {
+      res.status(error.code === 'P0002' ? 404 : 500).json({ error: error.message });
+      return;
+    }
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Archive operation failed.' });
+  }
+}
+
+function registerLmsLifecycleRoutes(path: string, entityType: ArchivableLmsEntity): void {
+  contentRouter.post(
+    `${path}/:id/archive`,
+    requireAuth,
+    requireRole('admin', 'teacher'),
+    async (req: AuthedRequest, res) => setLmsRecordArchiveState(req, res, entityType, true)
+  );
+  contentRouter.post(
+    `${path}/:id/restore`,
+    requireAuth,
+    requireRole('admin', 'teacher'),
+    async (req: AuthedRequest, res) => setLmsRecordArchiveState(req, res, entityType, false)
+  );
+  contentRouter.patch(
+    `${path}/:id`,
+    requireAuth,
+    requireRole('admin', 'teacher'),
+    async (req: AuthedRequest, res) => {
+      try {
+        const schema =
+          entityType === 'assignment' ? assignmentMetadataSchema : announcementMetadataSchema;
+        const parsed = schema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid record metadata.' });
+          return;
+        }
+
+        const admin = getSupabaseAdmin()!;
+        const table = entityType === 'assignment' ? 'assignments' : 'announcements';
+        const { data: record, error: findError } = await admin
+          .from(table)
+          .select('subject_id')
+          .eq('id', req.params.id)
+          .maybeSingle();
+
+        if (findError) {
+          res.status(500).json({ error: findError.message });
+          return;
+        }
+        if (!record) {
+          res.status(404).json({ error: 'LMS record not found.' });
+          return;
+        }
+        if (
+          req.user!.role !== 'admin' &&
+          (!record.subject_id || !canManageSubject(req.user!, record.subject_id))
+        ) {
+          res.status(403).json({ error: 'Access denied.' });
+          return;
+        }
+
+        const { data, error } = await admin.rpc('update_lms_record_metadata', {
+          p_entity_type: entityType,
+          p_entity_id: req.params.id,
+          p_actor_id: req.user!.id,
+          p_values: parsed.data,
+        });
+
+        if (error) {
+          res.status(error.code === 'P0002' ? 404 : 400).json({ error: error.message });
+          return;
+        }
+        res.json(data);
+      } catch (err) {
+        res.status(500).json({ error: err instanceof Error ? err.message : 'Metadata update failed.' });
+      }
+    }
+  );
+}
+
+registerLmsLifecycleRoutes('/lms/assignments', 'assignment');
+registerLmsLifecycleRoutes('/lms/announcements', 'announcement');
 
 contentRouter.get('/lms/materials/:id/signed-url', requireAuth, async (req: AuthedRequest, res) => {
   try {
@@ -632,6 +812,10 @@ contentRouter.get('/lms/materials/:id/signed-url', requireAuth, async (req: Auth
 
     if (error || !mat) {
       res.status(404).json({ error: 'Material not found.' });
+      return;
+    }
+    if (mat.archived_at && req.user!.role === 'student') {
+      res.status(404).json({ error: 'Course material not found.' });
       return;
     }
     if (!canAccessSubject(req.user!, mat.subject_id)) {
@@ -651,10 +835,17 @@ contentRouter.get('/lms/materials/:id/signed-url', requireAuth, async (req: Auth
 contentRouter.get('/lms/assignments', requireAuth, async (req: AuthedRequest, res) => {
   try {
     const admin = getSupabaseAdmin()!;
+    const includeArchived =
+      (req.user!.role === 'admin' || req.user!.role === 'teacher') &&
+      req.query.includeArchived === 'true';
     let query = admin
       .from('assignments')
       .select('*, subjects(id, code, name), semesters(name, number)')
       .order('due_date', { ascending: true });
+
+    if (!includeArchived) {
+      query = query.is('archived_at', null);
+    }
 
     if (req.user!.role === 'teacher') {
       if (req.user!.assignedSubjectIds.length === 0) {
@@ -771,13 +962,21 @@ contentRouter.post(
         return;
       }
       const admin = getSupabaseAdmin()!;
-      const { data: asg } = await admin
+      const { data: asg, error: assignmentError } = await admin
         .from('assignments')
-        .select('id, subject_id')
+        .select('id, subject_id, archived_at')
         .eq('id', req.params.id)
         .single();
 
-      if (!asg || !canAccessSubject(req.user!, asg.subject_id)) {
+      if (assignmentError || !asg) {
+        res.status(404).json({ error: 'Assignment not found.' });
+        return;
+      }
+      if (asg.archived_at) {
+        res.status(409).json({ error: 'This assignment is archived and no longer accepts submissions.' });
+        return;
+      }
+      if (!canAccessSubject(req.user!, asg.subject_id)) {
         res.status(403).json({ error: 'You are not enrolled in this course.' });
         return;
       }
@@ -807,7 +1006,23 @@ contentRouter.post(
         .select('*')
         .single();
 
-      if (error) throw new Error(error.message);
+      if (error) {
+        if (error.message.includes('assignment is archived')) {
+          try {
+            await deleteFromSupabaseStorage('student-submissions', up.storagePath);
+          } catch (cleanupError) {
+            const cleanupMessage =
+              cleanupError instanceof Error ? cleanupError.message : 'Unknown storage cleanup error.';
+            res.status(500).json({
+              error: `Assignment is archived and the upload was rejected, but its temporary file could not be removed: ${cleanupMessage}`,
+            });
+            return;
+          }
+          res.status(409).json({ error: error.message });
+          return;
+        }
+        throw new Error(error.message);
+      }
       res.status(201).json({ submission: data });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Submission upload failed.' });
@@ -866,11 +1081,15 @@ contentRouter.get('/lms/assignments/:id/instruction-url', requireAuth, async (re
     const admin = getSupabaseAdmin()!;
     const { data: asg, error } = await admin
       .from('assignments')
-      .select('id, subject_id, instruction_storage_path, instruction_file_name')
+      .select('id, subject_id, instruction_storage_path, instruction_file_name, archived_at')
       .eq('id', req.params.id)
       .single();
 
     if (error || !asg || !asg.instruction_storage_path) {
+      res.status(404).json({ error: 'Instruction file not found.' });
+      return;
+    }
+    if (asg.archived_at && req.user!.role === 'student') {
       res.status(404).json({ error: 'Instruction file not found.' });
       return;
     }
@@ -917,11 +1136,18 @@ contentRouter.get('/lms/submissions/:id/signed-url', requireAuth, async (req: Au
 
 contentRouter.get('/lms/announcements', requireAuth, async (req: AuthedRequest, res) => {
   const admin = getSupabaseAdmin()!;
-  const { data, error } = await admin
+  const includeArchived =
+    (req.user!.role === 'admin' || req.user!.role === 'teacher') &&
+    req.query.includeArchived === 'true';
+  let query = admin
     .from('announcements')
     .select('*, subjects(code, name), profiles(full_name)')
     .order('created_at', { ascending: false })
     .limit(40);
+  if (!includeArchived) {
+    query = query.is('archived_at', null);
+  }
+  const { data, error } = await query;
   if (error) {
     res.status(500).json({ error: error.message });
     return;
@@ -970,14 +1196,22 @@ contentRouter.post('/lms/announcements', requireAuth, requireRole('admin', 'teac
 // ============================================================================
 // PYQ REPOSITORY (Upload -> Supabase Storage + Auto RAG pgvector Indexing)
 // ============================================================================
-contentRouter.get('/pyqs', requireAuth, async (_req, res) => {
+contentRouter.get('/pyqs', requireAuth, async (req: AuthedRequest, res) => {
   const admin = getSupabaseAdmin()!;
-  const { data, error } = await admin
+  const includeArchived =
+    (req.user!.role === 'admin' || req.user!.role === 'teacher') &&
+    req.query.includeArchived === 'true';
+  let query = admin
     .from('pyq_papers')
     .select('*, subjects(id, code, name, department, semester_number), semesters(id, name, number), academic_years(id, name), documents(id, processing_status, chunk_count, error_message)')
     .order('exam_year', { ascending: false })
     .order('created_at', { ascending: false });
 
+  if (!includeArchived) {
+    query = query.is('archived_at', null);
+  }
+
+  const { data, error } = await query;
   if (error) {
     res.status(500).json({ error: error.message });
     return;
@@ -1078,7 +1312,7 @@ contentRouter.post(
   }
 );
 
-contentRouter.get('/pyqs/:id/download', requireAuth, async (req, res) => {
+contentRouter.get('/pyqs/:id/download', requireAuth, async (req: AuthedRequest, res) => {
   try {
     const admin = getSupabaseAdmin()!;
     const { data: pyq, error } = await admin
@@ -1088,6 +1322,10 @@ contentRouter.get('/pyqs/:id/download', requireAuth, async (req, res) => {
       .single();
 
     if (error || !pyq) {
+      res.status(404).json({ error: 'PYQ paper not found.' });
+      return;
+    }
+    if (pyq.archived_at && req.user!.role === 'student') {
       res.status(404).json({ error: 'PYQ paper not found.' });
       return;
     }
@@ -1104,32 +1342,8 @@ contentRouter.get('/pyqs/:id/download', requireAuth, async (req, res) => {
   }
 });
 
-contentRouter.delete('/pyqs/:id', requireAuth, requireRole('admin', 'teacher'), async (req: AuthedRequest, res) => {
-  try {
-    const admin = getSupabaseAdmin()!;
-    const { data: pyq, error } = await admin
-      .from('pyq_papers')
-      .select('*')
-      .eq('id', req.params.id)
-      .single();
-    if (error || !pyq) {
-      res.status(404).json({ error: 'PYQ not found.' });
-      return;
-    }
-    if (!canManageSubject(req.user!, pyq.subject_id)) {
-      res.status(403).json({ error: 'Access denied.' });
-      return;
-    }
-    if (pyq.document_id) {
-      await purgeDocumentVectors(pyq.document_id);
-      await admin.from('documents').delete().eq('id', pyq.document_id);
-    }
-    await deleteFromSupabaseStorage(pyq.storage_bucket, pyq.storage_path);
-    await admin.from('pyq_papers').delete().eq('id', pyq.id);
-    res.json({ ok: true });
-  } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to delete PYQ.' });
-  }
+contentRouter.delete('/pyqs/:id', requireAuth, requireRole('admin', 'teacher'), (_req, res) => {
+  rejectPermanentContentDelete(res);
 });
 
 // ============================================================================
