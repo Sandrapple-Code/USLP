@@ -74,20 +74,64 @@ export async function requireAuth(req: AuthedRequest, res: Response, next: NextF
       return;
     }
 
-    if (profile.role !== 'student') {
-      res.status(403).json({ error: 'This is a student study workspace. Use a student account to continue.' });
-      return;
-    }
-
     const user: AuthenticatedUser = {
       id: profile.id,
       email: profile.email,
       fullName: profile.full_name,
-      role: 'student',
+      role: profile.role as AppUserRole,
       isActive: profile.is_active,
       assignedSubjectIds: [],
       enrolledSubjectIds: [],
     };
+
+    if (user.role === 'student') {
+      const { data: student } = await admin
+        .from('students')
+        .select('id, registration_number, is_active')
+        .eq('profile_id', user.id)
+        .maybeSingle();
+
+      if (student) {
+        if (!student.is_active) {
+          res.status(403).json({ error: 'Student account is deactivated.' });
+          return;
+        }
+        user.studentId = student.id;
+        user.registrationNumber = student.registration_number;
+
+        const { data: enrollments } = await admin
+          .from('student_enrollments')
+          .select('subject_id')
+          .eq('student_id', student.id);
+
+        user.enrolledSubjectIds = Array.from(
+          new Set((enrollments ?? []).map((e) => e.subject_id))
+        );
+      }
+    } else if (user.role === 'teacher') {
+      const { data: teacher } = await admin
+        .from('teachers')
+        .select('id, is_active')
+        .eq('profile_id', user.id)
+        .maybeSingle();
+
+      if (teacher) {
+        if (!teacher.is_active) {
+          res.status(403).json({ error: 'Faculty account is deactivated.' });
+          return;
+        }
+        user.teacherId = teacher.id;
+
+        const { data: assignments } = await admin
+          .from('teacher_assignments')
+          .select('subject_id')
+          .eq('teacher_id', teacher.id);
+
+        user.assignedSubjectIds = Array.from(
+          new Set((assignments ?? []).map((a) => a.subject_id))
+        );
+      }
+    }
 
     req.user = user;
     req.accessToken = token;
@@ -125,15 +169,4 @@ export function canAccessSubject(user: AuthenticatedUser, subjectId: string): bo
   if (user.role === 'admin') return true;
   if (user.role === 'teacher') return user.assignedSubjectIds.includes(subjectId);
   return user.enrolledSubjectIds.includes(subjectId);
-}
-
-export function isSelfRegisteredStudent(user: AuthenticatedUser): boolean {
-  return user.role === 'student' && !user.studentId;
-}
-
-export function canAccessLearningLibrarySubject(
-  user: AuthenticatedUser,
-  subjectId: string
-): boolean {
-  return isSelfRegisteredStudent(user) || canAccessSubject(user, subjectId);
 }

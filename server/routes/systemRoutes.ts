@@ -62,7 +62,6 @@ systemRouter.get('/migrations', requireAuth, requireRole('admin'), (_req, res) =
       '004_lms_material_lifecycle.sql',
       '005_restrict_academic_history_deletes.sql',
       '006_assignment_announcement_lifecycle.sql',
-      '007_student_study_workspace.sql',
     ];
     const payload = files.map((fileName) => {
       const fullPath = path.resolve(migrationsDir, fileName);

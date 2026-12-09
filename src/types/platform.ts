@@ -2,7 +2,6 @@ export type PlatformRole = 'admin' | 'teacher' | 'student';
 
 export type AppRoute =
   | 'dashboard'
-  | 'my-study'
   | 'students'
   | 'academic-setup'
   | 'academic-records'
@@ -144,7 +143,7 @@ export interface GeneratedQuestionItem {
 
 export interface TestHistoryRecord {
   id: string;
-  subject_id: string | null;
+  subject_id: string;
   subject_code: string;
   subject_name: string;
   title: string;

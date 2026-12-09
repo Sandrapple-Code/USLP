@@ -14,12 +14,36 @@ interface ToastState {
   tone: 'neutral' | 'success' | 'warning' | 'error';
 }
 
-const STUDY_ROUTES: AppRoute[] = ['dashboard', 'my-study', 'ai-assistant', 'test-generator'];
-
 export const ROLE_ROUTES: Record<PlatformRole, AppRoute[]> = {
-  admin: STUDY_ROUTES,
-  teacher: STUDY_ROUTES,
-  student: STUDY_ROUTES,
+  admin: [
+    'dashboard',
+    'students',
+    'academic-setup',
+    'academic-records',
+    'lectures',
+    'lms',
+    'pyqs',
+    'ai-assistant',
+    'test-generator',
+    'system-settings',
+  ],
+  teacher: [
+    'dashboard',
+    'academic-records',
+    'lectures',
+    'lms',
+    'pyqs',
+    'ai-assistant',
+  ],
+  student: [
+    'dashboard',
+    'academic-records',
+    'lectures',
+    'lms',
+    'pyqs',
+    'ai-assistant',
+    'test-generator',
+  ],
 };
 
 interface AuthContextValue {
@@ -36,7 +60,12 @@ interface AuthContextValue {
   refreshStructure: () => Promise<void>;
 
   login: (email: string, password: string) => Promise<void>;
-  registerStudent: (input: { fullName: string; email: string; password: string }) => Promise<void>;
+  bootstrapAdmin: (input: {
+    fullName: string;
+    email: string;
+    password: string;
+    employeeId?: string;
+  }) => Promise<void>;
   logout: () => Promise<void>;
 
   toast: ToastState | null;
@@ -85,7 +114,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const refreshStructure = useCallback(async () => {
-    setStructure(EMPTY_STRUCTURE);
+    try {
+      const data = await apiRequest<AcademicStructureData>('/api/admin/structure');
+      setStructure(data);
+    } catch {
+      setStructure(EMPTY_STRUCTURE);
+    }
   }, []);
 
   useEffect(() => {
@@ -123,24 +157,29 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setApiAccessToken(data.accessToken);
       setUser(data.user);
       setActiveRoute('dashboard');
-      showToast(`Welcome back, ${data.user.fullName}.`);
+      showToast(`Signed in as ${data.user.fullName} (${data.user.role}).`);
     },
     [showToast]
   );
 
-  const registerStudent = useCallback(
-    async (input: { fullName: string; email: string; password: string }) => {
-      const data = await apiRequest<{ accessToken: string; user: PlatformUser }>('/api/auth/signup', {
-        method: 'POST',
-        body: input,
-      });
-
-      setApiAccessToken(data.accessToken);
-      setUser(data.user);
-      setActiveRoute('dashboard');
-      showToast(`Welcome, ${data.user.fullName}. Your student account is ready.`);
+  const bootstrapAdmin = useCallback(
+    async (input: { fullName: string; email: string; password: string; employeeId?: string }) => {
+      const data = await apiRequest<{ accessToken?: string; user?: PlatformUser }>(
+        '/api/auth/bootstrap-admin',
+        {
+          method: 'POST',
+          body: input,
+        }
+      );
+      if (data.accessToken && data.user) {
+        setApiAccessToken(data.accessToken);
+        setUser(data.user);
+        setActiveRoute('dashboard');
+      }
+      await refreshStatus();
+      showToast('Administrator account created and signed in.');
     },
-    [showToast]
+    [refreshStatus, showToast]
   );
 
   const logout = useCallback(async () => {
@@ -169,7 +208,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         structure,
         refreshStructure,
         login,
-        registerStudent,
+        bootstrapAdmin,
         logout,
         toast,
         showToast,

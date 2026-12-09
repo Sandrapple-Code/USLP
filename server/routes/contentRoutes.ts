@@ -4,9 +4,7 @@ import { getSupabaseAdmin } from '../config/supabase.ts';
 import {
   type AuthedRequest,
   canAccessSubject,
-  canAccessLearningLibrarySubject,
   canManageSubject,
-  isSelfRegisteredStudent,
   requireAuth,
   requireRole,
 } from '../middleware/auth.ts';
@@ -54,12 +52,11 @@ contentRouter.get('/lectures', requireAuth, async (req: AuthedRequest, res) => {
     const includeArchived =
       (req.user!.role === 'admin' || req.user!.role === 'teacher') &&
       req.query.includeArchived === 'true';
-    const lectureSelect = isSelfRegisteredStudent(req.user!)
-      ? '*, academic_years(id, name), semesters(id, name, number), subjects(id, code, name), documents(id, processing_status, chunk_count)'
-      : '*, academic_years(id, name), semesters(id, name, number), subjects(id, code, name), documents(id, processing_status, chunk_count, error_message)';
     let query = admin
       .from('lectures')
-      .select(lectureSelect)
+      .select(
+        '*, academic_years(id, name), semesters(id, name, number), subjects(id, code, name), documents(id, processing_status, chunk_count, error_message)'
+      )
       .order('lecture_date', { ascending: false });
 
     if (!includeArchived) {
@@ -73,13 +70,11 @@ contentRouter.get('/lectures', requireAuth, async (req: AuthedRequest, res) => {
       }
       query = query.in('subject_id', req.user!.assignedSubjectIds);
     } else if (req.user!.role === 'student') {
-      if (req.user!.studentId && req.user!.enrolledSubjectIds.length === 0) {
+      if (req.user!.enrolledSubjectIds.length === 0) {
         res.json({ lectures: [] });
         return;
       }
-      if (!isSelfRegisteredStudent(req.user!)) {
-        query = query.in('subject_id', req.user!.enrolledSubjectIds);
-      }
+      query = query.in('subject_id', req.user!.enrolledSubjectIds);
     }
 
     const { data, error } = await query;
@@ -110,7 +105,7 @@ contentRouter.get('/lectures/:id/transcript', requireAuth, async (req: AuthedReq
       res.status(404).json({ error: 'Lecture not found.' });
       return;
     }
-    if (!canAccessLearningLibrarySubject(req.user!, lec.subject_id)) {
+    if (!canAccessSubject(req.user!, lec.subject_id)) {
       res.status(403).json({ error: 'Access denied to this lecture.' });
       return;
     }
@@ -327,12 +322,9 @@ contentRouter.get('/lms/materials', requireAuth, async (req: AuthedRequest, res)
     const includeArchived =
       (req.user!.role === 'admin' || req.user!.role === 'teacher') &&
       req.query.includeArchived === 'true';
-    const materialSelect = isSelfRegisteredStudent(req.user!)
-      ? '*, subjects(id, code, name, credits), semesters(id, name, number), academic_years(id, name), documents(id, processing_status, chunk_count)'
-      : '*, subjects(id, code, name, credits), semesters(id, name, number), academic_years(id, name), documents(id, processing_status, chunk_count, error_message)';
     let query = admin
       .from('course_materials')
-      .select(materialSelect)
+      .select('*, subjects(id, code, name, credits), semesters(id, name, number), academic_years(id, name), documents(id, processing_status, chunk_count, error_message)')
       .order('module_number')
       .order('created_at', { ascending: false });
 
@@ -347,13 +339,11 @@ contentRouter.get('/lms/materials', requireAuth, async (req: AuthedRequest, res)
       }
       query = query.in('subject_id', req.user!.assignedSubjectIds);
     } else if (req.user!.role === 'student') {
-      if (req.user!.studentId && req.user!.enrolledSubjectIds.length === 0) {
+      if (req.user!.enrolledSubjectIds.length === 0) {
         res.json({ materials: [] });
         return;
       }
-      if (!isSelfRegisteredStudent(req.user!)) {
-        query = query.in('subject_id', req.user!.enrolledSubjectIds);
-      }
+      query = query.in('subject_id', req.user!.enrolledSubjectIds);
     }
 
     const { data, error } = await query;
@@ -828,7 +818,7 @@ contentRouter.get('/lms/materials/:id/signed-url', requireAuth, async (req: Auth
       res.status(404).json({ error: 'Course material not found.' });
       return;
     }
-    if (!canAccessLearningLibrarySubject(req.user!, mat.subject_id)) {
+    if (!canAccessSubject(req.user!, mat.subject_id)) {
       res.status(403).json({ error: 'Access denied to this course material.' });
       return;
     }

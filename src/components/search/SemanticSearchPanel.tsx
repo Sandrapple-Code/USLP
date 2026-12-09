@@ -1,19 +1,30 @@
 import React, { useState } from 'react';
 import {
   ArrowUpRight,
+  BookOpen,
   FileText,
+  Play,
   Search,
   Sparkles,
+  Video,
   X,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { apiRequest } from '../../services/apiClient';
 import type { AppRoute, SemanticSearchHit, SemanticSearchResponse } from '../../types/platform';
-import { Button, Card, EmptyState, StatusText } from '../ui/Primitives';
+import { Button, Card, EmptyState, SelectField, StatusText } from '../ui/Primitives';
+
+type SearchCategory =
+  | 'all'
+  | 'lecture_transcript'
+  | 'lms_material'
+  | 'pyq_paper'
+  | 'academic_document';
 
 interface SemanticSearchPanelProps {
-  defaultCategory?: string;
+  defaultCategory?: SearchCategory;
   hideCategoryFilter?: boolean;
+  defaultSubjectId?: string;
   placeholder?: string;
   title?: string;
   subtitle?: string;
@@ -38,14 +49,20 @@ const MATCH_BADGE: Record<SemanticSearchHit['matchSource'], { label: string; cls
 };
 
 export function SemanticSearchPanel({
+  defaultCategory = 'all',
+  hideCategoryFilter = false,
+  defaultSubjectId = '',
   placeholder = 'Search by concept, formula, or question (e.g. "how to prevent deadlocks in OS")...',
-  title = 'Search My Study Library',
-  subtitle = 'Find concepts by meaning inside your own indexed study documents.',
+  title = 'Semantic Vector Search',
+  subtitle = 'Searches inside indexed PDFs, lecture transcripts, and PYQ papers by meaning using Gemini embeddings and pgvector.',
   compact = false,
+  onOpenLectureTimestamp,
   onAskAi,
 }: SemanticSearchPanelProps) {
-  const { navigate, showToast } = useAuth();
+  const { structure, navigate, showToast } = useAuth();
   const [query, setQuery] = useState('');
+  const [subjectId, setSubjectId] = useState(defaultSubjectId);
+  const [category, setCategory] = useState<SearchCategory>(defaultCategory);
   const [loading, setLoading] = useState(false);
   const [searchedQuery, setSearchedQuery] = useState<string | null>(null);
   const [searchMode, setSearchMode] = useState<SemanticSearchResponse['searchMode'] | null>(null);
@@ -65,7 +82,8 @@ export function SemanticSearchPanel({
         method: 'POST',
         body: {
           query: trimmed,
-          documentCategory: 'student_upload',
+          subjectId: subjectId || null,
+          documentCategory: category,
           limit: 12,
         },
       });
@@ -86,8 +104,10 @@ export function SemanticSearchPanel({
     setSearchMode(null);
   };
 
-  const getTargetRoute = (): { route: AppRoute; label: string } => {
-    return { route: 'my-study', label: 'Open My Library' };
+  const getTargetRoute = (docType: string): { route: AppRoute; label: string } => {
+    if (docType === 'lecture_transcript') return { route: 'lectures', label: 'Open Lectures' };
+    if (docType === 'pyq_paper') return { route: 'pyqs', label: 'Open PYQs' };
+    return { route: 'lms', label: 'Open LMS' };
   };
 
   return (
@@ -141,9 +161,35 @@ export function SemanticSearchPanel({
           </Button>
         </div>
 
-        <p className="text-[11px] text-[#6B6358]">
-          Search is restricted to documents in your personal study library.
-        </p>
+        <div className={`grid grid-cols-1 ${hideCategoryFilter ? 'sm:grid-cols-1' : 'sm:grid-cols-2'} gap-3`}>
+          <SelectField
+            id={`sem-sub-${defaultCategory}`}
+            label="Subject Scope"
+            value={subjectId}
+            onChange={(e) => setSubjectId(e.target.value)}
+          >
+            <option value="">All Authorized Subjects</option>
+            {structure.subjects.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.code} — {s.name}
+              </option>
+            ))}
+          </SelectField>
+
+          {!hideCategoryFilter && (
+            <SelectField
+              id={`sem-cat-${defaultCategory}`}
+              label="Document Source"
+              value={category}
+              onChange={(e) => setCategory(e.target.value as SearchCategory)}
+            >
+              <option value="all">All Indexed Sources (LMS, Lectures &amp; PYQs)</option>
+              <option value="lms_material">LMS Course Materials &amp; Notes</option>
+              <option value="lecture_transcript">Recorded Lecture Transcripts</option>
+              <option value="pyq_paper">Previous Year Question Papers</option>
+            </SelectField>
+          )}
+        </div>
       </form>
 
       {searchedQuery !== null && (
@@ -167,13 +213,13 @@ export function SemanticSearchPanel({
           {results.length === 0 ? (
             <EmptyState
               title="No matching concepts found in indexed documents"
-              description="Try different wording or check that your uploaded documents have finished indexing in My Study Library."
+              description="Try broader terminology, switch to All Authorized Subjects, or confirm documents for this course have finished vector indexing in System Settings."
             />
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {results.map((hit) => {
                 const badge = MATCH_BADGE[hit.matchSource];
-                const target = getTargetRoute();
+                const target = getTargetRoute(hit.documentType);
                 return (
                   <div
                     key={hit.id}
@@ -182,7 +228,13 @@ export function SemanticSearchPanel({
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-bold text-xs text-[#303030] truncate flex items-center gap-1.5">
-                          <FileText className="w-3.5 h-3.5 text-[#C96B25] shrink-0" />
+                          {hit.documentType === 'lecture_transcript' ? (
+                            <Video className="w-3.5 h-3.5 text-[#C96B25] shrink-0" />
+                          ) : hit.documentType === 'lms_material' ? (
+                            <BookOpen className="w-3.5 h-3.5 text-[#C96B25] shrink-0" />
+                          ) : (
+                            <FileText className="w-3.5 h-3.5 text-[#C96B25] shrink-0" />
+                          )}
                           <span className="truncate">{hit.lectureTitle || hit.sourceFilename}</span>
                         </span>
                         {hit.matchSource !== 'keyword' && (
@@ -229,14 +281,29 @@ export function SemanticSearchPanel({
                         </button>
                       )}
 
-                      <button
-                        type="button"
-                        onClick={() => navigate(target.route)}
-                        className="inline-flex items-center gap-1 text-[11px] font-bold text-[#B95A16] hover:text-[#9C4810] cursor-pointer"
-                      >
-                        <span>{target.label}</span>
-                        <ArrowUpRight className="w-3 h-3" />
-                      </button>
+                      {hit.lectureId && onOpenLectureTimestamp ? (
+                        <button
+                          type="button"
+                          onClick={() => onOpenLectureTimestamp(hit.lectureId!, hit.timestampSec)}
+                          className="inline-flex items-center gap-1 text-[11px] font-bold text-[#B95A16] hover:text-[#9C4810] cursor-pointer"
+                        >
+                          <Play className="w-3 h-3" />
+                          <span>
+                            {hit.timestampLabel
+                              ? `Jump to ${hit.timestampLabel}`
+                              : 'Watch Lecture'}
+                          </span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => navigate(target.route)}
+                          className="inline-flex items-center gap-1 text-[11px] font-bold text-[#B95A16] hover:text-[#9C4810] cursor-pointer"
+                        >
+                          <span>{target.label}</span>
+                          <ArrowUpRight className="w-3 h-3" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 );

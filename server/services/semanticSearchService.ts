@@ -1,6 +1,6 @@
 import { embedSingleQuery } from '../config/gemini.ts';
 import { getSupabaseAdmin } from '../config/supabase.ts';
-import { isSelfRegisteredStudent, type AuthenticatedUser } from '../middleware/auth.ts';
+import type { AuthenticatedUser } from '../middleware/auth.ts';
 import { formatSec } from './ragIngestionService.ts';
 
 export type SearchMode = 'hybrid_rrf' | 'pgvector_cosine';
@@ -51,48 +51,11 @@ interface SubjectScope {
   restrictToPyqOnly: boolean;
 }
 
-const SELF_REGISTERED_STUDENT_DOCUMENT_TYPES = [
-  'student_upload',
-];
-
-export function resolveSearchableDocumentTypes(
-  user: AuthenticatedUser,
-  requestedTypes?: string[] | null
-): string[] | null {
-  if (user.role !== 'student') {
-    return requestedTypes && requestedTypes.length > 0 ? requestedTypes : null;
-  }
-
-  if (!requestedTypes || requestedTypes.length === 0) {
-    return SELF_REGISTERED_STUDENT_DOCUMENT_TYPES;
-  }
-
-  return SELF_REGISTERED_STUDENT_DOCUMENT_TYPES.filter((type) => requestedTypes.includes(type));
-}
-
-export function resolvePersonalDocumentSearchScope(user: AuthenticatedUser): {
-  ownerId: string;
-  documentType: 'student_upload';
-} {
-  if (user.role !== 'student') {
-    throw new Error('Only student accounts can search a personal study library.');
-  }
-  return { ownerId: user.id, documentType: 'student_upload' };
-}
-
 export function resolveAuthorizedSubjectScope(
   user: AuthenticatedUser,
   requestedSubjectId?: string | null
 ): SubjectScope {
   if (user.role === 'student') {
-    if (isSelfRegisteredStudent(user)) {
-      return {
-        allowedSubjectIds: requestedSubjectId ? [requestedSubjectId] : null,
-        includeCrossSubjectPyqs: true,
-        restrictToPyqOnly: false,
-      };
-    }
-
     if (requestedSubjectId) {
       const enrolled = user.enrolledSubjectIds.includes(requestedSubjectId);
       return {
@@ -160,6 +123,18 @@ export async function semanticSearchChunks(params: {
     return { hits: [], searchMode: 'hybrid_rrf' };
   }
 
+  const scope = resolveAuthorizedSubjectScope(params.user, params.subjectId);
+
+  let filterDocTypes: string[] | null =
+    params.documentTypes && params.documentTypes.length > 0 ? params.documentTypes : null;
+
+  if (scope.restrictToPyqOnly) {
+    if (filterDocTypes && !filterDocTypes.includes('pyq_paper')) {
+      return { hits: [], searchMode: 'hybrid_rrf' };
+    }
+    filterDocTypes = ['pyq_paper'];
+  }
+
   const matchThreshold = params.matchThreshold ?? 0.28;
   const matchCount = Math.min(Math.max(params.matchCount ?? 10, 1), 30);
   const queryEmbedding = await embedSingleQuery(cleanQuery);
@@ -168,82 +143,50 @@ export async function semanticSearchChunks(params: {
   let rows: RpcChunkRow[] = [];
   let searchMode: SearchMode = 'hybrid_rrf';
 
-  if (params.user.role === 'student') {
-    const filterDocTypes = resolveSearchableDocumentTypes(params.user, params.documentTypes);
-    if (!filterDocTypes?.includes('student_upload')) {
-      return { hits: [], searchMode };
+  const hybridRes = await admin.rpc('hybrid_search_document_chunks', {
+    query_embedding: vectorLiteral,
+    query_text: cleanQuery,
+    match_threshold: matchThreshold,
+    match_count: matchCount,
+    filter_subject_ids: scope.allowedSubjectIds,
+    filter_doc_types: filterDocTypes,
+    filter_semester_id: params.semesterId ?? null,
+    include_cross_subject_pyqs: scope.includeCrossSubjectPyqs,
+  });
+
+  if (hybridRes.error) {
+    if (!isMissingHybridRpcError(hybridRes.error.message, hybridRes.error.code)) {
+      throw new Error(`Vector retrieval failed: ${hybridRes.error.message}`);
     }
 
-    const scope = resolvePersonalDocumentSearchScope(params.user);
-    const ownDocumentsRes = await admin.rpc('search_student_document_chunks', {
-      p_owner_id: scope.ownerId,
+    // Fallback to Migration 001 pure cosine pgvector RPC if Migration 003 hasn't been applied yet
+    searchMode = 'pgvector_cosine';
+    const fallbackSubjectIds =
+      scope.allowedSubjectIds && scope.allowedSubjectIds.length > 0
+        ? scope.allowedSubjectIds
+        : null;
+
+    // If student/teacher has zero subjects and wasn't asking only for PYQs, scope fallback safely to PYQs
+    const safeFallbackDocTypes =
+      scope.allowedSubjectIds !== null && scope.allowedSubjectIds.length === 0
+        ? ['pyq_paper']
+        : filterDocTypes;
+
+    const fallbackRes = await admin.rpc('match_document_chunks', {
       query_embedding: vectorLiteral,
-      query_text: cleanQuery,
       match_threshold: matchThreshold,
       match_count: matchCount,
-    });
-    if (ownDocumentsRes.error) {
-      throw new Error(
-        `Personal document search is unavailable. Apply migration 007_student_study_workspace.sql: ${ownDocumentsRes.error.message}`
-      );
-    }
-    rows = (ownDocumentsRes.data ?? []) as RpcChunkRow[];
-  } else {
-    const scope = resolveAuthorizedSubjectScope(params.user, params.subjectId);
-    let filterDocTypes = resolveSearchableDocumentTypes(params.user, params.documentTypes);
-    if (filterDocTypes && filterDocTypes.length === 0) {
-      return { hits: [], searchMode };
-    }
-
-    if (scope.restrictToPyqOnly) {
-      if (filterDocTypes && !filterDocTypes.includes('pyq_paper')) {
-        return { hits: [], searchMode };
-      }
-      filterDocTypes = ['pyq_paper'];
-    }
-
-    const hybridRes = await admin.rpc('hybrid_search_document_chunks', {
-      query_embedding: vectorLiteral,
-      query_text: cleanQuery,
-      match_threshold: matchThreshold,
-      match_count: matchCount,
-      filter_subject_ids: scope.allowedSubjectIds,
-      filter_doc_types: filterDocTypes,
+      filter_subject_ids: fallbackSubjectIds,
+      filter_doc_types: safeFallbackDocTypes,
       filter_semester_id: params.semesterId ?? null,
-      include_cross_subject_pyqs: scope.includeCrossSubjectPyqs,
     });
 
-    if (hybridRes.error) {
-      if (!isMissingHybridRpcError(hybridRes.error.message, hybridRes.error.code)) {
-        throw new Error(`Vector retrieval failed: ${hybridRes.error.message}`);
-      }
-
-      searchMode = 'pgvector_cosine';
-      const fallbackSubjectIds =
-        scope.allowedSubjectIds && scope.allowedSubjectIds.length > 0
-          ? scope.allowedSubjectIds
-          : null;
-      const safeFallbackDocTypes =
-        scope.allowedSubjectIds !== null && scope.allowedSubjectIds.length === 0
-          ? ['pyq_paper']
-          : filterDocTypes;
-
-      const fallbackRes = await admin.rpc('match_document_chunks', {
-        query_embedding: vectorLiteral,
-        match_threshold: matchThreshold,
-        match_count: matchCount,
-        filter_subject_ids: fallbackSubjectIds,
-        filter_doc_types: safeFallbackDocTypes,
-        filter_semester_id: params.semesterId ?? null,
-      });
-
-      if (fallbackRes.error) {
-        throw new Error(`Vector retrieval failed: ${fallbackRes.error.message}`);
-      }
-      rows = (fallbackRes.data ?? []) as RpcChunkRow[];
-    } else {
-      rows = (hybridRes.data ?? []) as RpcChunkRow[];
+    if (fallbackRes.error) {
+      throw new Error(`Vector retrieval failed: ${fallbackRes.error.message}`);
     }
+    rows = (fallbackRes.data ?? []) as RpcChunkRow[];
+  } else {
+    rows = (hybridRes.data ?? []) as RpcChunkRow[];
   }
 
   if (rows.length === 0) {
