@@ -5,10 +5,8 @@ import { fileURLToPath } from 'url';
 import { getEnvConfig } from './server/config/env.ts';
 import { systemRouter } from './server/routes/systemRoutes.ts';
 import { authRouter } from './server/routes/authRoutes.ts';
-import { adminRouter } from './server/routes/adminRoutes.ts';
-import { academicsRouter } from './server/routes/academicsRoutes.ts';
-import { contentRouter } from './server/routes/contentRoutes.ts';
 import { aiRouter } from './server/routes/aiRoutes.ts';
+import { studyRouter } from './server/routes/studyRoutes.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -28,9 +26,7 @@ async function startServer() {
   // Mount modular full-stack API routes
   app.use('/api/system', systemRouter);
   app.use('/api/auth', authRouter);
-  app.use('/api/admin', adminRouter);
-  app.use('/api/academics', academicsRouter);
-  app.use('/api/content', contentRouter);
+  app.use('/api/study', studyRouter);
   app.use('/api/ai', aiRouter);
 
   // Express error handler (catches Multer size/type rejections and JSON syntax errors cleanly)

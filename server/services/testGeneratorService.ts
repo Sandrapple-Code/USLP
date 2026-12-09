@@ -18,54 +18,33 @@ export interface GeneratedQuestion {
 
 export async function generateRagPracticeTest(params: {
   user: AuthenticatedUser;
-  subjectId: string;
   topics: string[];
   difficulty: 'Easy' | 'Medium' | 'Hard';
   questionCount: number;
   questionTypes: Array<'MCQ' | 'True/False' | 'Short Answer'>;
-  sourceTypes: Array<'lms_material' | 'lecture_transcript' | 'pyq_paper'>;
 }) {
   const admin = getSupabaseAdmin();
   const ai = getGeminiClient();
   if (!admin) throw new Error('Supabase is not configured.');
   if (!ai) throw new Error('GEMINI_API_KEY is not configured on the server.');
 
-  // Verify student/teacher access to the requested subject
-  if (
-    params.user.role === 'student' &&
-    params.user.enrolledSubjectIds.length > 0 &&
-    !params.user.enrolledSubjectIds.includes(params.subjectId)
-  ) {
-    throw new Error('You are not enrolled in the selected subject.');
-  }
-
-  const { data: subject, error: subErr } = await admin
-    .from('subjects')
-    .select('id, code, name')
-    .eq('id', params.subjectId)
-    .single();
-
-  if (subErr || !subject) {
-    throw new Error('Selected subject was not found.');
-  }
-
   const safeCount = Math.min(Math.max(params.questionCount || 5, 3), 15);
   const topicText =
-    params.topics.length > 0 ? params.topics.join(', ') : `${subject.name} core concepts`;
-  const retrievalQuery = `${subject.code} ${subject.name} ${topicText}`;
+    params.topics.length > 0
+      ? params.topics.join(', ')
+      : 'key concepts, important definitions, examples, and relationships in my study materials';
 
   const { hits: retrieved } = await semanticSearchChunks({
     user: params.user,
-    query: retrievalQuery,
-    subjectId: subject.id,
-    documentTypes: params.sourceTypes.length > 0 ? params.sourceTypes : null,
+    query: topicText,
+    documentTypes: ['student_upload'],
     matchThreshold: 0.22,
     matchCount: 10,
   });
 
   if (retrieved.length === 0) {
     const err = new Error(
-      `No indexed course materials, lecture transcripts, or PYQs were found for ${subject.code} (${subject.name}). Upload and index study documents for this subject first before generating a RAG practice test.`
+      'No indexed study documents were found. Upload and index your study materials before generating a practice test.'
     );
     (err as Error & { statusCode?: number }).statusCode = 422;
     throw err;
@@ -84,7 +63,7 @@ export async function generateRagPracticeTest(params: {
     params.questionTypes.length > 0 ? params.questionTypes.join(', ') : 'MCQ';
 
   const prompt = [
-    `Generate a grounded MIT Manipal practice test for ${subject.code} — ${subject.name}.`,
+    'Generate a grounded practice test from the student’s personal study-library documents.',
     `Target Topics: ${topicText}`,
     `Difficulty: ${params.difficulty}`,
     `Exact Question Count: ${safeCount}`,
@@ -186,7 +165,7 @@ export async function generateRagPracticeTest(params: {
       return {
         id: q.id || `q-${idx + 1}`,
         questionType: qType,
-        topic: q.topic || params.topics[idx % Math.max(1, params.topics.length)] || subject.name,
+        topic: q.topic || params.topics[idx % Math.max(1, params.topics.length)] || 'Study materials',
         prompt: String(q.prompt || '').trim(),
         options,
         correctIndex,
@@ -212,15 +191,15 @@ export async function generateRagPracticeTest(params: {
     ).values()
   );
 
-  const title = parsed.title || `${subject.code} Practice Test (${params.difficulty})`;
+  const title = parsed.title || `Study Practice Test (${params.difficulty})`;
 
   const { data: inserted, error: saveErr } = await admin
     .from('test_history')
     .insert({
       user_id: params.user.id,
-      subject_id: subject.id,
-      subject_code: subject.code,
-      subject_name: subject.name,
+      subject_id: null,
+      subject_code: 'PERSONAL',
+      subject_name: 'My Study Library',
       title,
       topics: params.topics,
       difficulty: params.difficulty,

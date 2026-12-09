@@ -19,10 +19,7 @@ aiRouter.post('/search', requireAuth, async (req: AuthedRequest, res) => {
   try {
     const schema = z.object({
       query: z.string().trim().min(2, 'Enter at least 2 characters to search.').max(500),
-      subjectId: z.string().uuid().optional().nullable(),
-      documentCategory: z
-        .enum(['all', 'lecture_transcript', 'lms_material', 'pyq_paper', 'academic_document'])
-        .optional(),
+      documentCategory: z.enum(['all', 'student_upload']).optional(),
       limit: z.number().int().min(1).max(25).optional(),
     });
     const parsed = schema.safeParse(req.body);
@@ -31,14 +28,13 @@ aiRouter.post('/search', requireAuth, async (req: AuthedRequest, res) => {
       return;
     }
 
-    const { query, subjectId, documentCategory, limit } = parsed.data;
+    const { query, documentCategory, limit } = parsed.data;
     const documentTypes =
       documentCategory && documentCategory !== 'all' ? [documentCategory] : null;
 
     const { hits, searchMode } = await semanticSearchChunks({
       user: req.user!,
       query,
-      subjectId: subjectId || null,
       documentTypes,
       matchThreshold: 0.24,
       matchCount: limit ?? 12,
@@ -61,7 +57,7 @@ aiRouter.post('/search', requireAuth, async (req: AuthedRequest, res) => {
 aiRouter.get('/chat-history', requireAuth, async (req: AuthedRequest, res) => {
   const admin = getSupabaseAdmin()!;
   const { data, error } = await admin
-    .from('chat_history')
+    .from('study_chat_history')
     .select('*')
     .eq('user_id', req.user!.id)
     .order('created_at', { ascending: true })
@@ -77,7 +73,7 @@ aiRouter.get('/chat-history', requireAuth, async (req: AuthedRequest, res) => {
 aiRouter.delete('/chat-history', requireAuth, async (req: AuthedRequest, res) => {
   const admin = getSupabaseAdmin()!;
   const { error } = await admin
-    .from('chat_history')
+    .from('study_chat_history')
     .delete()
     .eq('user_id', req.user!.id);
 
@@ -92,54 +88,56 @@ aiRouter.post('/chat', requireAuth, async (req: AuthedRequest, res) => {
   try {
     const schema = z.object({
       question: z.string().min(1).max(4000),
-      subjectId: z.string().uuid().optional().nullable(),
-      documentCategory: z
-        .enum(['all', 'lecture_transcript', 'lms_material', 'pyq_paper', 'academic_document'])
-        .optional(),
+      documentCategory: z.enum(['all', 'student_upload']).optional(),
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
-      res.status(400).json({ error: 'Please enter a valid academic question.' });
+      res.status(400).json({ error: 'Please enter a valid study question.' });
       return;
     }
 
     const admin = getSupabaseAdmin()!;
-    const { question, subjectId, documentCategory } = parsed.data;
+    const { question, documentCategory } = parsed.data;
 
     // Fetch recent user conversation turns from PostgreSQL
-    const { data: prevRows } = await admin
-      .from('chat_history')
+    const { data: prevRows, error: historyError } = await admin
+      .from('study_chat_history')
       .select('role, content')
       .eq('user_id', req.user!.id)
       .order('created_at', { ascending: false })
       .limit(8);
+    if (historyError) {
+      res.status(500).json({ error: `Could not load your study chat history: ${historyError.message}` });
+      return;
+    }
 
     const history = (prevRows ?? [])
       .reverse()
       .map((r) => ({ role: r.role as 'user' | 'assistant', content: r.content }));
 
     // Save user prompt
-    await admin.from('chat_history').insert({
+    const { error: promptSaveError } = await admin.from('study_chat_history').insert({
       user_id: req.user!.id,
-      subject_id: subjectId || null,
       role: 'user',
       content: question.trim(),
     });
+    if (promptSaveError) {
+      res.status(500).json({ error: `Could not save your question: ${promptSaveError.message}` });
+      return;
+    }
 
     const ragResult = await runHybridRagQuery({
       user: req.user!,
       question: question.trim(),
       history,
-      subjectId: subjectId || null,
       documentCategory: documentCategory ?? 'all',
     });
 
     // Persist grounded assistant response + source citations
-    const { data: savedReply } = await admin
-      .from('chat_history')
+    const { data: savedReply, error: replySaveError } = await admin
+      .from('study_chat_history')
       .insert({
         user_id: req.user!.id,
-        subject_id: subjectId || null,
         role: 'assistant',
         content: ragResult.answer,
         intent: ragResult.intent,
@@ -148,18 +146,14 @@ aiRouter.post('/chat', requireAuth, async (req: AuthedRequest, res) => {
       })
       .select('*')
       .single();
+    if (replySaveError || !savedReply) {
+      res.status(500).json({
+        error: `Your response was generated but could not be saved to chat history: ${replySaveError?.message || 'No saved response was returned.'}`,
+      });
+      return;
+    }
 
-    res.json({
-      message: savedReply ?? {
-        id: `msg-${Date.now()}`,
-        role: 'assistant',
-        content: ragResult.answer,
-        intent: ragResult.intent,
-        citations: ragResult.citations,
-        used_db_context: ragResult.usedDbContext,
-        created_at: new Date().toISOString(),
-      },
-    });
+    res.json({ message: savedReply });
   } catch (err) {
     const mapped = mapGeminiError(err);
     res.status(mapped.status).json({ error: mapped.message });
@@ -175,6 +169,7 @@ aiRouter.get('/tests', requireAuth, async (req: AuthedRequest, res) => {
     .from('test_history')
     .select('*')
     .eq('user_id', req.user!.id)
+    .is('subject_id', null)
     .order('created_at', { ascending: false })
     .limit(25);
 
@@ -188,12 +183,10 @@ aiRouter.get('/tests', requireAuth, async (req: AuthedRequest, res) => {
 aiRouter.post('/tests/generate', requireAuth, async (req: AuthedRequest, res) => {
   try {
     const schema = z.object({
-      subjectId: z.string().uuid(),
       topics: z.array(z.string().max(120)).optional(),
       difficulty: z.enum(['Easy', 'Medium', 'Hard']).optional(),
       questionCount: z.number().int().min(3).max(15).optional(),
       questionTypes: z.array(z.enum(['MCQ', 'True/False', 'Short Answer'])).optional(),
-      sourceTypes: z.array(z.enum(['lms_material', 'lecture_transcript', 'pyq_paper'])).optional(),
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
@@ -203,14 +196,10 @@ aiRouter.post('/tests/generate', requireAuth, async (req: AuthedRequest, res) =>
 
     const test = await generateRagPracticeTest({
       user: req.user!,
-      subjectId: parsed.data.subjectId,
       topics: (parsed.data.topics ?? []).map((t) => t.trim()).filter(Boolean),
       difficulty: parsed.data.difficulty ?? 'Medium',
       questionCount: parsed.data.questionCount ?? 5,
       questionTypes: parsed.data.questionTypes?.length ? parsed.data.questionTypes : ['MCQ'],
-      sourceTypes: parsed.data.sourceTypes?.length
-        ? parsed.data.sourceTypes
-        : ['lms_material', 'lecture_transcript', 'pyq_paper'],
     });
 
     res.status(201).json({ test });
@@ -235,6 +224,7 @@ aiRouter.post('/tests/:id/submit', requireAuth, async (req: AuthedRequest, res) 
       .select('*')
       .eq('id', req.params.id)
       .eq('user_id', req.user!.id)
+      .is('subject_id', null)
       .single();
 
     if (error || !test) {

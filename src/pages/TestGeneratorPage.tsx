@@ -15,13 +15,13 @@ import {
   EmptyState,
   InputField,
   PageHeader,
-  SectionHeader,
   SelectField,
+  SectionHeader,
   StatusText,
 } from '../components/ui/Primitives';
 
 export function TestGeneratorPage() {
-  const { structure, showToast } = useAuth();
+  const { showToast } = useAuth();
   const [tests, setTests] = useState<TestHistoryRecord[]>([]);
   const [activeTest, setActiveTest] = useState<TestHistoryRecord | null>(null);
   const [answers, setAnswers] = useState<Record<string, string | number>>({});
@@ -30,17 +30,10 @@ export function TestGeneratorPage() {
   const [submitting, setSubmitting] = useState(false);
 
   // Generator config
-  const [subjectId, setSubjectId] = useState('');
   const [topicsInput, setTopicsInput] = useState('');
   const [difficulty, setDifficulty] = useState<'Easy' | 'Medium' | 'Hard'>('Medium');
   const [questionCount, setQuestionCount] = useState('5');
   const [questionTypes, setQuestionTypes] = useState<Array<'MCQ' | 'True/False' | 'Short Answer'>>(['MCQ']);
-  const [sourceTypes, setSourceTypes] = useState<Array<'lms_material' | 'lecture_transcript' | 'pyq_paper'>>([
-    'lms_material',
-    'lecture_transcript',
-    'pyq_paper',
-  ]);
-
   const loadTests = useCallback(async () => {
     setLoading(true);
     try {
@@ -63,18 +56,8 @@ export function TestGeneratorPage() {
     );
   };
 
-  const toggleSourceType = (st: 'lms_material' | 'lecture_transcript' | 'pyq_paper') => {
-    setSourceTypes((prev) =>
-      prev.includes(st) ? (prev.length > 1 ? prev.filter((x) => x !== st) : prev) : [...prev, st]
-    );
-  };
-
   const handleGenerate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!subjectId) {
-      showToast('Select a subject first.', 'warning');
-      return;
-    }
     setGenerating(true);
     try {
       const topics = topicsInput
@@ -84,18 +67,16 @@ export function TestGeneratorPage() {
       const res = await apiRequest<{ test: TestHistoryRecord }>('/api/ai/tests/generate', {
         method: 'POST',
         body: {
-          subjectId,
           topics,
           difficulty,
           questionCount: Number(questionCount),
           questionTypes,
-          sourceTypes,
         },
       });
       setActiveTest(res.test);
       setAnswers({});
       setTests((prev) => [res.test, ...prev]);
-      showToast('Practice test generated from your subject materials.');
+      showToast('Practice test generated from your study library.');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Test generation failed.', 'error');
     } finally {
@@ -128,31 +109,16 @@ export function TestGeneratorPage() {
     <div className="space-y-6">
       <PageHeader
         kicker="MIT Manipal · Exam Preparation"
-        title="Practice Test Generator"
-        subtitle="Generate MCQ, True/False, and Short Answer practice exams directly from your course notes, recorded lecture transcripts, and previous year question papers."
+        title="Exam & MCQ Generator"
+        subtitle="Generate MCQs, True/False, and short-answer practice exams grounded in your own uploaded study materials."
       />
 
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
         {/* Left: Generator Config + Previous Tests */}
         <div className="xl:col-span-4 space-y-6">
           <Card className="p-6">
-            <SectionHeader title="Configure Practice Test" subtitle="Select a subject with uploaded course materials." />
+            <SectionHeader title="Configure Practice Test" subtitle="Choose what to practice from your indexed study library." />
             <form onSubmit={handleGenerate} className="space-y-4">
-              <SelectField
-                id="tg-sub"
-                label="Subject"
-                value={subjectId}
-                onChange={(e) => setSubjectId(e.target.value)}
-                required
-              >
-                <option value="">Select Subject</option>
-                {structure.subjects.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.code} — {s.name}
-                  </option>
-                ))}
-              </SelectField>
-
               <InputField
                 id="tg-topics"
                 label="Focus Topics (Comma-Separated, Optional)"
@@ -203,32 +169,6 @@ export function TestGeneratorPage() {
                 </div>
               </div>
 
-              <div className="space-y-1.5">
-                <span className="text-xs font-semibold text-[#303030] block">Study Sources</span>
-                <div className="flex flex-wrap gap-2">
-                  {(
-                    [
-                      { id: 'lms_material', label: 'LMS Notes' },
-                      { id: 'lecture_transcript', label: 'Lectures' },
-                      { id: 'pyq_paper', label: 'PYQs' },
-                    ] as const
-                  ).map((st) => (
-                    <button
-                      key={st.id}
-                      type="button"
-                      onClick={() => toggleSourceType(st.id)}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-semibold border cursor-pointer ${
-                        sourceTypes.includes(st.id)
-                          ? 'bg-[#F8DFCA] border-[#E78733] text-[#A85314]'
-                          : 'bg-[#FDF9F2] border-[#DDD1BE] text-[#6B6358]'
-                      }`}
-                    >
-                      {st.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
               <Button type="submit" disabled={generating} className="w-full">
                 <Sparkles className="w-4 h-4" />
                 <span>{generating ? 'Generating Practice Test...' : 'Generate Practice Test'}</span>
@@ -263,7 +203,7 @@ export function TestGeneratorPage() {
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2 text-xs">
-                      <span className="font-bold text-[#A85314]">{t.subject_code}</span>
+                      <span className="font-bold text-[#A85314]">My Library</span>
                       <span className="font-semibold text-[#303030] tabular-nums">
                         {t.status === 'Completed' ? `${t.score}/${t.total_questions} (${t.percentage}%)` : 'In Progress'}
                       </span>
@@ -284,15 +224,15 @@ export function TestGeneratorPage() {
           <Card className="p-6">
             {!activeTest ? (
               <EmptyState
-                title="Select or Generate a Practice Test"
-                description="Choose a subject on the left to generate a new practice test from your course materials, or open a previous attempt to review explanations and citations."
+                title="Generate or review a practice test"
+                description="Create a paper from your indexed study materials, or reopen a previous attempt to review your answers and citations."
               />
             ) : (
               <div className="space-y-6">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[#E8DFCF]">
                   <div>
                     <span className="text-xs font-bold text-[#A85314]">
-                      {activeTest.subject_code} — {activeTest.subject_name} · {activeTest.difficulty}
+                      Your Study Library · {activeTest.difficulty}
                     </span>
                     <h2 className="text-lg font-bold text-[#303030] mt-0.5">{activeTest.title}</h2>
                   </div>

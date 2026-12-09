@@ -5,15 +5,9 @@ import {
   ChevronLeft,
   ChevronRight,
   ClipboardCheck,
-  FileText,
-  GraduationCap,
   LayoutDashboard,
   LogOut,
   Menu,
-  Settings,
-  Settings2,
-  Users,
-  Video,
   X,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
@@ -28,15 +22,9 @@ interface NavItem {
 
 const ALL_NAV_ITEMS: NavItem[] = [
   { route: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-  { route: 'students', label: 'Student Management', icon: Users },
-  { route: 'academic-setup', label: 'Academic & Faculty Setup', icon: Settings2 },
-  { route: 'academic-records', label: 'Marks & Attendance', icon: GraduationCap },
-  { route: 'lectures', label: 'Recorded Lectures', icon: Video },
-  { route: 'lms', label: 'LMS Materials', icon: BookOpen },
-  { route: 'pyqs', label: 'PYQ Repository', icon: FileText },
+  { route: 'my-study', label: 'My Study Library', icon: BookOpen },
   { route: 'ai-assistant', label: 'AI Study Assistant', icon: Bot },
-  { route: 'test-generator', label: 'Practice Test Generator', icon: ClipboardCheck },
-  { route: 'system-settings', label: 'System Settings', icon: Settings },
+  { route: 'test-generator', label: 'Exam & MCQ Generator', icon: ClipboardCheck },
 ];
 
 const ROLE_LABELS = {
@@ -86,10 +74,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <MitLogo />
             <div className="hidden md:block pl-3 border-l border-[#E8DFCF] min-w-0">
               <div className="text-sm font-bold text-[#303030] truncate leading-tight">
-                MIT Manipal Academic Portal
+                MIT Manipal · RAG-SLCM
               </div>
               <div className="text-[11px] text-[#6B6358] truncate">
-                Unified Academic &amp; Learning Platform
+                Student AI Study Workspace
               </div>
             </div>
           </button>

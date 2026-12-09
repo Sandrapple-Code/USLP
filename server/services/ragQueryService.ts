@@ -1,7 +1,4 @@
-import { Type } from '@google/genai';
-import { Annotation, END, START, StateGraph } from '@langchain/langgraph';
-import { getSupabaseAdmin } from '../config/supabase.ts';
-import { GEMINI_CHAT_MODEL, getGeminiClient } from '../config/gemini.ts';
+import { getGeminiClient, GEMINI_CHAT_MODEL } from '../config/gemini.ts';
 import type { AuthenticatedUser } from '../middleware/auth.ts';
 import { semanticSearchChunks, type SemanticChunkHit } from './semanticSearchService.ts';
 
@@ -18,296 +15,14 @@ export interface RagCitation {
   snippet: string;
 }
 
-const RagGraphState = Annotation.Root({
-  question: Annotation<string>,
-  semanticQuery: Annotation<string>,
-  history: Annotation<Array<{ role: 'user' | 'assistant'; content: string }>>,
-  user: Annotation<AuthenticatedUser>,
-  subjectId: Annotation<string | null>,
-  documentCategory: Annotation<string | null>,
-  intent: Annotation<'structured_db' | 'vector_rag' | 'hybrid'>,
-  structuredContext: Annotation<string>,
-  retrievedChunks: Annotation<SemanticChunkHit[]>,
-  citations: Annotation<RagCitation[]>,
-  answer: Annotation<string>,
-  usedDbContext: Annotation<boolean>,
-});
-
-async function classifyIntentNode(state: typeof RagGraphState.State) {
-  const ai = getGeminiClient();
-  if (!ai) {
-    return {
-      intent: state.user.role === 'student' ? ('hybrid' as const) : ('vector_rag' as const),
-      semanticQuery: state.question,
-    };
-  }
-
-  try {
-    const recentHistory = state.history
-      .slice(-4)
-      .map((m) => `${m.role.toUpperCase()}: ${m.content.slice(0, 300)}`)
-      .join('\n');
-
-    const prompt = [
-      'Classify the user query for an academic Hybrid-RAG system and produce a standalone semantic search query.',
-      `User role: ${state.user.role}`,
-      recentHistory ? `Recent conversation:\n${recentHistory}` : '',
-      `Current question: ${state.question}`,
-      '',
-      'Routing rules:',
-      '- "structured_db": ONLY pure personal student record lookups (my attendance, my marks, my SGPA/CGPA, my enrolled subjects, my profile) that do NOT ask about course concepts, lectures, notes, or PYQs.',
-      '- "vector_rag": Course concepts, lecture explanations, notes summaries, PYQ questions, or study material searches that do NOT ask about personal marks/attendance/grades.',
-      '- "hybrid": Questions that combine personal academic performance/attendance with course materials/revision/topics (e.g., "which lecture should I watch for my low quiz marks?", "how many classes did I miss and what topics were covered?"), or ambiguous questions.',
-      '- "semanticQuery": Rewrite the current question into a clear, self-contained semantic search query (resolving pronouns like "it" or "that topic" from recent conversation). Keep concise and concept-rich.',
-    ]
-      .filter(Boolean)
-      .join('\n');
-
-    const res = await ai.models.generateContent({
-      model: GEMINI_CHAT_MODEL,
-      contents: prompt,
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            intent: { type: Type.STRING },
-            semanticQuery: { type: Type.STRING },
-          },
-          required: ['intent', 'semanticQuery'],
-        },
-      },
-    });
-
-    const parsed = JSON.parse((res.text ?? '{}').trim()) as {
-      intent?: string;
-      semanticQuery?: string;
-    };
-
-    let intent: 'structured_db' | 'vector_rag' | 'hybrid' = 'hybrid';
-    if (parsed.intent === 'structured_db' && state.user.role === 'student') {
-      intent = 'structured_db';
-    } else if (parsed.intent === 'vector_rag') {
-      intent = 'vector_rag';
-    } else if (parsed.intent === 'hybrid') {
-      intent = 'hybrid';
-    } else if (state.user.role !== 'student') {
-      intent = 'vector_rag';
-    }
-
-    const semanticQuery = (parsed.semanticQuery ?? '').trim() || state.question;
-    return { intent, semanticQuery };
-  } catch {
-    return {
-      intent: state.user.role === 'student' ? ('hybrid' as const) : ('vector_rag' as const),
-      semanticQuery: state.question,
-    };
-  }
+function formatRetrievedSources(chunks: SemanticChunkHit[]): string {
+  return chunks
+    .map(
+      (chunk, index) =>
+        `[SOURCE ${index + 1}] File: ${chunk.sourceFilename} | Topic: ${chunk.topic} | Similarity: ${(chunk.similarity * 100).toFixed(0)}%\n${chunk.content}`
+    )
+    .join('\n\n---\n\n');
 }
-
-async function fetchStructuredAcademicDataNode(state: typeof RagGraphState.State) {
-  if (state.intent === 'vector_rag') {
-    return { structuredContext: '', usedDbContext: false };
-  }
-
-  const admin = getSupabaseAdmin();
-  if (!admin) return { structuredContext: '', usedDbContext: false };
-
-  // Strictly scope personal academic queries to the logged-in student's own studentId
-  if (state.user.role !== 'student' || !state.user.studentId) {
-    return {
-      structuredContext: `Authenticated user is ${state.user.fullName} (Role: ${state.user.role}). No personal student marks/attendance record is bound to this role.`,
-      usedDbContext: false,
-    };
-  }
-
-  const studentId = state.user.studentId;
-  const [studentRes, enrollRes, attRes, marksRes, resultsRes] = await Promise.all([
-    admin
-      .from('students')
-      .select('registration_number, full_name, branch, admission_year, semesters(name, number), sections(name)')
-      .eq('id', studentId)
-      .maybeSingle(),
-    admin
-      .from('student_enrollments')
-      .select('status, subjects(code, name, credits)')
-      .eq('student_id', studentId),
-    admin
-      .from('attendance')
-      .select('attended_classes, total_classes, last_session_date, subjects(code, name)')
-      .eq('student_id', studentId),
-    admin
-      .from('internal_marks')
-      .select('quiz1, quiz2, assignment_marks, midsem_marks, endsem_marks, total_internal, total_marks, grade, subjects(code, name)')
-      .eq('student_id', studentId),
-    admin
-      .from('semester_results')
-      .select('sgpa, cgpa, credits_earned, credits_registered, standing, result_status, semesters(name, number)')
-      .eq('student_id', studentId)
-      .order('published_at', { ascending: false }),
-  ]);
-
-  const sections: string[] = [];
-  const st = studentRes.data;
-  if (st) {
-    const semObj = st.semesters as unknown as { name?: string; number?: number } | null;
-    const secObj = st.sections as unknown as { name?: string } | null;
-    sections.push(
-      `STUDENT PROFILE (Verified PostgreSQL Record): ${st.full_name} | Reg No: ${st.registration_number} | Branch: ${st.branch} | Current Semester: ${semObj?.name ?? 'N/A'} | Section: ${secObj?.name ?? 'N/A'}`
-    );
-  }
-
-  const enrollments = enrollRes.data ?? [];
-  if (enrollments.length > 0) {
-    const list = enrollments.map((e) => {
-      const sub = e.subjects as unknown as { code?: string; name?: string; credits?: number } | null;
-      return `${sub?.code ?? ''} ${sub?.name ?? ''} (${sub?.credits ?? 0} cr, ${e.status})`;
-    });
-    sections.push(`ENROLLED SUBJECTS:\n- ${list.join('\n- ')}`);
-  }
-
-  const attendanceRows = attRes.data ?? [];
-  if (attendanceRows.length > 0) {
-    const lines = attendanceRows.map((a) => {
-      const sub = a.subjects as unknown as { code?: string; name?: string } | null;
-      const pct =
-        a.total_classes > 0
-          ? ((a.attended_classes / a.total_classes) * 100).toFixed(1)
-          : '0.0';
-      return `${sub?.code ?? ''} ${sub?.name ?? ''}: ${a.attended_classes}/${a.total_classes} classes (${pct}%) [Last updated: ${a.last_session_date ?? 'N/A'}]`;
-    });
-    sections.push(`ATTENDANCE RECORDS (PostgreSQL Official):\n- ${lines.join('\n- ')}`);
-  } else {
-    sections.push('ATTENDANCE RECORDS: No attendance records uploaded yet for this student.');
-  }
-
-  const marksRows = marksRes.data ?? [];
-  if (marksRows.length > 0) {
-    const lines = marksRows.map((m) => {
-      const sub = m.subjects as unknown as { code?: string; name?: string } | null;
-      return `${sub?.code ?? ''} ${sub?.name ?? ''}: Quiz1=${m.quiz1}, Quiz2=${m.quiz2}, Assignments=${m.assignment_marks}, Mid-Sem=${m.midsem_marks}, Total Internal=${m.total_internal}/50, End-Sem=${m.endsem_marks ?? 'Pending'}, Total=${m.total_marks}${m.grade ? `, Grade=${m.grade}` : ''}`;
-    });
-    sections.push(`INTERNAL & EXAM MARKS (PostgreSQL Official):\n- ${lines.join('\n- ')}`);
-  } else {
-    sections.push('INTERNAL MARKS: No internal marks records uploaded yet for this student.');
-  }
-
-  const resultRows = resultsRes.data ?? [];
-  if (resultRows.length > 0) {
-    const lines = resultRows.map((r) => {
-      const sem = r.semesters as unknown as { name?: string; number?: number } | null;
-      return `${sem?.name ?? 'Semester'}: SGPA=${r.sgpa}, CGPA=${r.cgpa}, Credits=${r.credits_earned}/${r.credits_registered}, Status=${r.result_status}`;
-    });
-    sections.push(`SEMESTER RESULTS (PostgreSQL Official):\n- ${lines.join('\n- ')}`);
-  }
-
-  return {
-    structuredContext: sections.join('\n\n'),
-    usedDbContext: true,
-  };
-}
-
-async function retrieveVectorChunksNode(state: typeof RagGraphState.State) {
-  if (state.intent === 'structured_db') {
-    return { retrievedChunks: [], citations: [] };
-  }
-
-  const filterDocTypes =
-    state.documentCategory && state.documentCategory !== 'all'
-      ? [state.documentCategory]
-      : null;
-
-  const { hits } = await semanticSearchChunks({
-    user: state.user,
-    query: state.semanticQuery || state.question,
-    subjectId: state.subjectId,
-    documentTypes: filterDocTypes,
-    matchThreshold: 0.28,
-    matchCount: 8,
-  });
-
-  const citations: RagCitation[] = hits.map((h) => ({
-    documentId: h.documentId,
-    sourceFilename: h.sourceFilename,
-    documentType: h.documentType,
-    topic: h.topic,
-    lectureId: h.lectureId,
-    lectureTitle: h.lectureTitle,
-    timestampSec: h.timestampSec,
-    timestampLabel: h.timestampLabel,
-    similarity: h.similarity,
-    snippet: h.snippet,
-  }));
-
-  return { retrievedChunks: hits, citations };
-}
-
-async function generateGroundedResponseNode(state: typeof RagGraphState.State) {
-  const ai = getGeminiClient();
-  if (!ai) {
-    throw new Error('GEMINI_API_KEY is not configured on the server.');
-  }
-
-  const vectorContext =
-    state.retrievedChunks.length > 0
-      ? state.retrievedChunks
-          .map((c, idx) => {
-            const tsInfo = c.timestampLabel ? ` | Timestamp: ${c.timestampLabel}` : '';
-            const lecInfo = c.lectureTitle ? ` | Lecture: ${c.lectureTitle}` : '';
-            const subInfo = c.subjectCode ? ` | Subject: ${c.subjectCode}` : '';
-            return `[SOURCE ${idx + 1}] File: ${c.sourceFilename} | Type: ${c.documentType}${subInfo}${lecInfo}${tsInfo} | Similarity: ${(c.similarity * 100).toFixed(0)}% (${c.matchSource})\n${c.content}`;
-          })
-          .join('\n\n---\n\n')
-      : 'NO MATCHING INDEXED DOCUMENTS WERE RETRIEVED FROM PGVECTOR.';
-
-  const systemInstruction = [
-    'You are the official Hybrid-RAG Academic Assistant for Manipal Institute of Technology (MIT), Manipal.',
-    'STRICT GROUNDING RULES:',
-    '1. For personal student academic data (attendance, marks, SGPA/CGPA, enrolments), rely EXCLUSIVELY on the VERIFIED POSTGRESQL RECORDS section below. Never invent, alter, or estimate official marks or attendance.',
-    '2. For course concepts, lecture explanations, notes summaries, and PYQ answers, rely EXCLUSIVELY on the RETRIEVED ACADEMIC DOCUMENTS section below.',
-    '3. Whenever you use retrieved documents, cite the exact source filename and lecture timestamp if available (e.g., [Source: OS_Module2.pdf] or [Lecture: Deadlocks @ 18:40]).',
-    '4. If NO relevant supporting documents were retrieved for a subject-material question and no database record answers it, clearly state: "I could not find supporting uploaded course materials, lecture transcripts, or PYQs for this question in your authorized subjects." Do NOT fabricate citations or pretend notes exist.',
-    '5. Keep answers well-structured, concise, accurate, and easy to scan.',
-    '',
-    state.structuredContext ? `=== VERIFIED POSTGRESQL RECORDS ===\n${state.structuredContext}\n` : '',
-    `=== RETRIEVED ACADEMIC DOCUMENTS (pgvector) ===\n${vectorContext}`,
-  ].join('\n');
-
-  const priorTurns = state.history.slice(-8).map((m) => ({
-    role: m.role === 'assistant' ? 'model' : 'user',
-    parts: [{ text: m.content.slice(0, 3000) }],
-  }));
-
-  const response = await ai.models.generateContent({
-    model: GEMINI_CHAT_MODEL,
-    contents: [
-      ...priorTurns,
-      { role: 'user', parts: [{ text: state.question.slice(0, 4000) }] },
-    ],
-    config: {
-      systemInstruction,
-    },
-  });
-
-  const answer = (response.text ?? '').trim();
-  if (!answer) {
-    throw new Error('Gemini returned an empty response.');
-  }
-
-  return { answer };
-}
-
-const hybridRagGraph = new StateGraph(RagGraphState)
-  .addNode('classifyIntent', classifyIntentNode)
-  .addNode('fetchStructuredDb', fetchStructuredAcademicDataNode)
-  .addNode('retrieveVectorChunks', retrieveVectorChunksNode)
-  .addNode('generateGroundedAnswer', generateGroundedResponseNode)
-  .addEdge(START, 'classifyIntent')
-  .addEdge('classifyIntent', 'fetchStructuredDb')
-  .addEdge('fetchStructuredDb', 'retrieveVectorChunks')
-  .addEdge('retrieveVectorChunks', 'generateGroundedAnswer')
-  .addEdge('generateGroundedAnswer', END)
-  .compile();
 
 export async function runHybridRagQuery(params: {
   user: AuthenticatedUser;
@@ -321,25 +36,55 @@ export async function runHybridRagQuery(params: {
   citations: RagCitation[];
   usedDbContext: boolean;
 }> {
-  const result = await hybridRagGraph.invoke({
-    question: params.question,
-    semanticQuery: params.question,
-    history: params.history,
+  const ai = getGeminiClient();
+  if (!ai) throw new Error('GEMINI_API_KEY is not configured on the server.');
+
+  const requestedTypes =
+    params.documentCategory && params.documentCategory !== 'all'
+      ? [params.documentCategory]
+      : null;
+  const { hits } = await semanticSearchChunks({
     user: params.user,
-    subjectId: params.subjectId ?? null,
-    documentCategory: params.documentCategory ?? null,
-    intent: 'vector_rag',
-    structuredContext: '',
-    retrievedChunks: [],
-    citations: [],
-    answer: '',
-    usedDbContext: false,
+    query: params.question,
+    documentTypes: requestedTypes,
+    matchThreshold: 0.24,
+    matchCount: 8,
   });
 
+  const citations: RagCitation[] = hits.map((hit) => ({
+    documentId: hit.documentId,
+    sourceFilename: hit.sourceFilename,
+    documentType: hit.documentType,
+    topic: hit.topic,
+    similarity: hit.similarity,
+    snippet: hit.snippet,
+  }));
+  const sourceContext = formatRetrievedSources(hits);
+  const systemInstruction = [
+    'You are a helpful AI study tutor for the student’s personal study library.',
+    'Answer questions about study content using only the supplied excerpts from documents uploaded by this same student.',
+    'Cite the exact source filename for claims grounded in an excerpt.',
+    'If no relevant excerpts were found, say so plainly and suggest uploading or indexing relevant material. Do not invent citations or claim access to institutional academic records.',
+    '',
+    sourceContext ? `=== STUDENT-UPLOADED SOURCE EXCERPTS ===\n${sourceContext}` : 'No indexed student-uploaded documents matched this question.',
+  ].join('\n');
+  const history = params.history.slice(-8).map((message) => ({
+    role: message.role === 'assistant' ? 'model' : 'user',
+    parts: [{ text: message.content.slice(0, 3000) }],
+  }));
+
+  const response = await ai.models.generateContent({
+    model: GEMINI_CHAT_MODEL,
+    contents: [...history, { role: 'user', parts: [{ text: params.question.slice(0, 4000) }] }],
+    config: { systemInstruction },
+  });
+  const answer = (response.text ?? '').trim();
+  if (!answer) throw new Error('Gemini returned an empty response.');
+
   return {
-    answer: result.answer,
-    intent: result.intent,
-    citations: result.citations,
-    usedDbContext: result.usedDbContext,
+    answer,
+    intent: 'vector_rag',
+    citations,
+    usedDbContext: hits.length > 0,
   };
 }
