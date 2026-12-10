@@ -2,19 +2,21 @@
 
 ### Unified Student Learning Platform
 
-**A unified digital academic ecosystem designed to simplify academic management, improve access to educational resources, and make learning smarter through Artificial Intelligence.**
+**A unified digital academic ecosystem combining academic management, centralized learning resources, and Retrieval-Augmented Generation (RAG) to make institutional learning smarter and more accessible.**
 
-USLP is a full-fledged academic management and learning platform developed with the vision of bringing students, faculty, and administrators together under one integrated digital ecosystem.
+USLP is a full-fledged academic management and learning platform developed with the vision of bringing students, faculty, and administrators together under one integrated digital ecosystem. It combines dedicated role-based portals with centralized academic resources and an AI-powered Study Assistant built on Retrieval-Augmented Generation (RAG), enabling users to interact with and retrieve meaningful information from educational materials uploaded to the platform.
 
 Instead of navigating multiple disconnected platforms, USLP provides dedicated portals for each user role, centralized academic resources, AI-powered assistance, and intelligent examination preparation tools.
+
+By integrating RAG with Large Language Models, USLP goes beyond conventional academic portals, transforming uploaded institutional knowledge into an interactive resource that users can explore through natural language questions.
 
 ---
 
 ## 🌐 Live Application
 
-**Website:** https://uslp.vercel.app/
+**Website:** [https://uslp.vercel.app/](https://uslp.vercel.app/)
 
-**Backend:** https://uslp-platform.onrender.com/
+**Backend:** [https://uslp-platform.onrender.com/](https://uslp-platform.onrender.com/)
 
 ---
 
@@ -36,13 +38,13 @@ A dedicated academic workspace designed to provide faculty members with convenie
 
 One of the central highlights of USLP is its integrated AI Study Assistant.
 
-Unlike a conventional chatbot that only answers general questions, the USLP chatbot allows users to ask questions about educational materials uploaded to the portal.
+Unlike a conventional chatbot that only answers general questions, the USLP chatbot uses **Retrieval-Augmented Generation (RAG)** to provide answers grounded in educational materials uploaded to the portal.
 
-Uploaded documents and learning resources form a shared knowledge base that the AI assistant can use to retrieve relevant information and generate contextual responses.
+The RAG pipeline processes uploaded documents by extracting their content, splitting the text into smaller chunks, and generating numerical embeddings that capture their semantic meaning. These embeddings are stored in a searchable knowledge base. When a user asks a question, the system performs semantic retrieval to identify the most relevant content from the uploaded materials. The retrieved information is then supplied as context to the Large Language Model, which generates a relevant, context-aware response. This allows the chatbot to answer questions using the institution's uploaded knowledge rather than relying solely on its pre-trained knowledge.
 
 The chatbot is available to students, faculty, and administrators, making institutional learning resources easier to explore and understand.
 
-**AI Integration:** Groq API
+**AI Integration:** Groq API | **Architecture:** Retrieval-Augmented Generation (RAG)
 
 ### 5. 📝 Practice Test Generator
 
@@ -76,14 +78,14 @@ Our goal is to make academic management more organized, educational resources mo
 
 USLP uses a modern web application architecture.
 
-| Component | Technology |
-|---|---|
-| Frontend Hosting | Vercel |
-| Backend Hosting | Render |
-| Database | Supabase |
-| Authentication | Supabase |
-| File Storage | Supabase Storage |
-| AI Integration | Groq API |
+| Component        | Technology       |
+| ---------------- | ---------------- |
+| Frontend Hosting | Vercel           |
+| Backend Hosting  | Render           |
+| Database         | Supabase         |
+| Authentication   | Supabase         |
+| File Storage     | Supabase Storage |
+| AI Integration   | Groq API         |
 
 ---
 
@@ -111,5 +113,5 @@ It is an attempt to build a smarter academic ecosystem where administrative mana
 <p align="center">
   <b>USLP – MIT Manipal Academic Portal</b><br>
   Unified Academic & Learning Platform<br><br>
-  Built with dedication by Sanskriti Shakya and Saksham Kanodia.
+  Built with Dedication by Sanskriti Shakya and Saksham Kanodia.
 </p>
