@@ -119,6 +119,11 @@ It is an attempt to build a smarter academic ecosystem where administrative mana
 
 ---
 
+---
+### Demo Video Link - https://drive.google.com/file/d/10CDyWT9YmJlQL9IIF5ZOmjEKZVkg2QE7/view?usp=sharing
+
+---
+
 <p align="center">
   <b>USLP – MIT Manipal Academic Portal</b><br>
   Unified Academic & Learning Platform<br><br>
