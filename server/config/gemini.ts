@@ -37,18 +37,21 @@ export async function runWithGeminiChatModel<T>(
   } catch (error) {
     const raw = error instanceof Error ? error.message : String(error);
     const lower = raw.toLowerCase();
-    const temporarilyUnavailable =
+    const retryableCapacityIssue =
       lower.includes('503') ||
       lower.includes('unavailable') ||
       lower.includes('high demand') ||
-      lower.includes('overloaded');
+      lower.includes('overloaded') ||
+      lower.includes('429') ||
+      lower.includes('resource_exhausted') ||
+      lower.includes('quota');
 
-    if (!temporarilyUnavailable || GEMINI_CHAT_MODEL === GEMINI_CHAT_FALLBACK_MODEL) {
+    if (!retryableCapacityIssue || GEMINI_CHAT_MODEL === GEMINI_CHAT_FALLBACK_MODEL) {
       throw error;
     }
 
     console.warn(
-      `Gemini chat model ${GEMINI_CHAT_MODEL} is temporarily unavailable; retrying with ${GEMINI_CHAT_FALLBACK_MODEL}.`
+      `Gemini chat model ${GEMINI_CHAT_MODEL} is unavailable or rate-limited; retrying with ${GEMINI_CHAT_FALLBACK_MODEL}.`
     );
     return generate(GEMINI_CHAT_FALLBACK_MODEL);
   }
