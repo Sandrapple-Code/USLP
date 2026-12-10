@@ -20,6 +20,15 @@ By integrating RAG with Large Language Models, USLP goes beyond conventional aca
 
 ---
 
+---
+
+**Email IDs for testing**
+1. Student Portal - aarav.kulkarni@learner.manipal.edu  Password - 2Lsf*EjTCp4x?u6*ax?KTfET
+2. Faculty Portal - drarvindshenoy@manipal.edu  Password - arvindshenoy
+3. Administrator Portal - rajeshwarirao@manipal.edu  Password - rzcEg3SZQtyPPYz
+   
+---
+
 ## ✨ Key Features
 
 ### 1. 🎓 Student Portal
