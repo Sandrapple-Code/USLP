@@ -31,7 +31,7 @@ export interface SystemStatusResponse {
     supabaseUrlConfigured: boolean;
     supabaseAnonKeyConfigured: boolean;
     supabaseServiceRoleConfigured: boolean;
-    geminiConfigured: boolean;
+    groqConfigured: boolean;
     isSupabaseConfigured: boolean;
     missingVars: string[];
   };

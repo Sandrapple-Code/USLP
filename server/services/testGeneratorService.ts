@@ -1,6 +1,5 @@
-import { Type } from '@google/genai';
 import { getSupabaseAdmin } from '../config/supabase.ts';
-import { GEMINI_CHAT_MODEL, getGeminiClient } from '../config/gemini.ts';
+import { getGroqClient, GROQ_CHAT_MODEL } from '../config/groq.ts';
 import type { AuthenticatedUser } from '../middleware/auth.ts';
 import { semanticSearchChunks } from './semanticSearchService.ts';
 
@@ -26,9 +25,9 @@ export async function generateRagPracticeTest(params: {
   sourceTypes: Array<'lms_material' | 'lecture_transcript' | 'pyq_paper'>;
 }) {
   const admin = getSupabaseAdmin();
-  const ai = getGeminiClient();
+  const ai = getGroqClient();
   if (!admin) throw new Error('Supabase is not configured.');
-  if (!ai) throw new Error('GEMINI_API_KEY is not configured on the server.');
+  if (!ai) throw new Error('GROQ_API_KEY is not configured on the server.');
 
   // Verify student/teacher access to the requested subject
   if (
@@ -100,52 +99,64 @@ export async function generateRagPracticeTest(params: {
     contextStr,
   ].join('\n');
 
-  const response = await ai.models.generateContent({
-    model: GEMINI_CHAT_MODEL,
-    contents: prompt,
-    config: {
-      systemInstruction:
-        'You are an engineering exam-setter at MIT Manipal. Generate strictly valid JSON adhering to the schema and grounded solely in the supplied document chunks.',
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          title: { type: Type.STRING },
-          questions: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                id: { type: Type.STRING },
-                questionType: { type: Type.STRING },
-                topic: { type: Type.STRING },
-                prompt: { type: Type.STRING },
-                options: { type: Type.ARRAY, items: { type: Type.STRING } },
-                correctIndex: { type: Type.INTEGER },
-                correctAnswerText: { type: Type.STRING },
-                explanation: { type: Type.STRING },
-                sourceCitation: { type: Type.STRING },
+  const response = await ai.chat.completions.create({
+    model: GROQ_CHAT_MODEL,
+    messages: [
+      {
+        role: 'system',
+        content:
+          'You are an engineering exam-setter at MIT Manipal. Generate strictly valid JSON adhering to the schema and grounded solely in the supplied document chunks.',
+      },
+      { role: 'user', content: prompt },
+    ],
+    response_format: {
+      type: 'json_schema',
+      json_schema: {
+        name: 'rag_practice_test',
+        strict: true,
+        schema: {
+          type: 'object',
+          properties: {
+            title: { type: 'string' },
+            questions: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  id: { type: 'string' },
+                  questionType: { type: 'string', enum: ['MCQ', 'True/False', 'Short Answer'] },
+                  topic: { type: 'string' },
+                  prompt: { type: 'string' },
+                  options: { type: 'array', items: { type: 'string' } },
+                  correctIndex: { type: 'integer' },
+                  correctAnswerText: { type: 'string' },
+                  explanation: { type: 'string' },
+                  sourceCitation: { type: 'string' },
+                },
+                required: [
+                  'id',
+                  'questionType',
+                  'topic',
+                  'prompt',
+                  'options',
+                  'correctIndex',
+                  'correctAnswerText',
+                  'explanation',
+                  'sourceCitation',
+                ],
+                additionalProperties: false,
               },
-              required: [
-                'id',
-                'questionType',
-                'topic',
-                'prompt',
-                'options',
-                'correctIndex',
-                'correctAnswerText',
-                'explanation',
-                'sourceCitation',
-              ],
             },
           },
+          required: ['title', 'questions'],
+          additionalProperties: false,
         },
-        required: ['title', 'questions'],
       },
     },
   });
 
-  const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+  const generated = response.choices[0]?.message.content;
+  const parsed = JSON.parse((typeof generated === 'string' ? generated : '{}').trim()) as {
     title?: string;
     questions?: Array<Partial<GeneratedQuestion>>;
   };

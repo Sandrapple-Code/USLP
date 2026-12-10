@@ -132,7 +132,7 @@ export function AdminDashboardPage() {
       />
 
       {/* Non-Destructive Administrator Configuration Warning (Only if a service needs attention) */}
-      {status && (!status.ok || !status.db.storageReady || !status.env.geminiConfigured) && (
+      {status && (!status.ok || !status.db.storageReady || !status.env.groqConfigured) && (
         <Card className="p-4 border-[#E5C994] bg-[#FDF8EC] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-start gap-3">
             <AlertTriangle className="w-5 h-5 text-[#A85314] shrink-0 mt-0.5" />

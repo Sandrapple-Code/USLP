@@ -83,11 +83,15 @@ interface AdminDiagnosticsPayload {
     failedCount: number;
     documents: DiagnosticDocumentRow[];
   };
-  geminiApi: {
+  groqApi: {
     configured: boolean;
     chatModel: string;
-    embeddingModel: string;
     transcriptionModel: string;
+  };
+  localEmbeddings: {
+    model: string;
+    dimensions: number;
+    storedDimensions: number;
   };
   documentErrors: DiagnosticDocumentRow[];
   failedJobs: DiagnosticDocumentRow[];
@@ -223,8 +227,8 @@ export function SystemSettingsPage() {
         }
       />
 
-      {/* Non-Destructive Configuration Warning if Supabase / Storage / Gemini needs setup */}
-      {status && (!status.ok || !status.db.storageReady || !status.env.geminiConfigured) && (
+      {/* Non-Destructive Configuration Warning if Supabase / Storage / Groq needs setup */}
+      {status && (!status.ok || !status.db.storageReady || !status.env.groqConfigured) && (
         <Card className="p-4 border-[#E5C994] bg-[#FDF8EC] flex items-start gap-3">
           <AlertTriangle className="w-5 h-5 text-[#A85314] shrink-0 mt-0.5" />
           <div className="text-xs leading-relaxed text-[#303030]">
@@ -409,6 +413,9 @@ export function SystemSettingsPage() {
                 </span>
               </div>
             </div>
+            <p className="text-xs leading-relaxed text-[#8A5A18] bg-[#FDF8EC] border border-[#E5C994] rounded-xl p-2.5">
+              After changing embedding models, re-index existing documents before relying on semantic search.
+            </p>
           </div>
 
           {data?.vectorDatabase.error && (
@@ -472,17 +479,17 @@ export function SystemSettingsPage() {
           </div>
         </Card>
 
-        {/* 6. Gemini API Configuration */}
+        {/* 6. AI Provider Configuration */}
         <Card className="p-5 flex flex-col justify-between gap-4">
           <div className="space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Sparkles className="w-4 h-4 text-[#C96B25]" />
-                <h2 className="text-sm font-bold text-[#303030]">Gemini API Configuration</h2>
+                <h2 className="text-sm font-bold text-[#303030]">AI Provider Configuration</h2>
               </div>
               <StatusText
-                tone={data?.geminiApi.configured ? 'success' : 'error'}
-                label={data?.geminiApi.configured ? 'Configured' : 'API Key Missing'}
+                tone={data?.groqApi.configured ? 'success' : 'error'}
+                label={data?.groqApi.configured ? 'Groq Configured' : 'GROQ_API_KEY Missing'}
               />
             </div>
 
@@ -493,19 +500,19 @@ export function SystemSettingsPage() {
                   <span>Chat &amp; Reasoning</span>
                 </span>
                 <code className="font-mono text-[11px] font-semibold text-[#303030]">
-                  {data?.geminiApi.chatModel ?? '—'}
+                  {data?.groqApi.chatModel ?? '—'}
                 </code>
               </div>
               <div className="py-2 flex items-center justify-between gap-2">
-                <span className="text-[#6B6358]">Embeddings</span>
+                <span className="text-[#6B6358]">Local Embeddings</span>
                 <code className="font-mono text-[11px] font-semibold text-[#303030]">
-                  {data?.geminiApi.embeddingModel ?? '—'}
+                  {data?.localEmbeddings.model ?? '—'} ({data?.localEmbeddings.dimensions ?? '—'}-dim output, {data?.localEmbeddings.storedDimensions ?? '—'}-dim stored)
                 </code>
               </div>
               <div className="py-2 flex items-center justify-between gap-2">
                 <span className="text-[#6B6358]">Lecture Transcription</span>
                 <code className="font-mono text-[11px] font-semibold text-[#303030]">
-                  {data?.geminiApi.transcriptionModel ?? '—'}
+                  {data?.groqApi.transcriptionModel ?? '—'}
                 </code>
               </div>
             </div>
@@ -706,7 +713,7 @@ export function SystemSettingsPage() {
             { name: 'SUPABASE_URL', ok: status?.env.supabaseUrlConfigured },
             { name: 'SUPABASE_ANON_KEY', ok: status?.env.supabaseAnonKeyConfigured },
             { name: 'SUPABASE_SERVICE_ROLE_KEY', ok: status?.env.supabaseServiceRoleConfigured },
-            { name: 'GEMINI_API_KEY', ok: status?.env.geminiConfigured },
+            { name: 'GROQ_API_KEY', ok: status?.env.groqConfigured },
           ].map((item) => (
             <div
               key={item.name}

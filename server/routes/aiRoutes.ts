@@ -1,7 +1,7 @@
 import express from 'express';
 import { z } from 'zod';
 import { getSupabaseAdmin } from '../config/supabase.ts';
-import { mapGeminiError } from '../config/gemini.ts';
+import { mapAiProviderError } from '../config/groq.ts';
 import { type AuthedRequest, requireAuth } from '../middleware/auth.ts';
 import { runHybridRagQuery } from '../services/ragQueryService.ts';
 import { semanticSearchChunks } from '../services/semanticSearchService.ts';
@@ -50,7 +50,7 @@ aiRouter.post('/search', requireAuth, async (req: AuthedRequest, res) => {
       results: hits,
     });
   } catch (err) {
-    const mapped = mapGeminiError(err);
+    const mapped = mapAiProviderError(err);
     res.status(mapped.status).json({ error: mapped.message });
   }
 });
@@ -161,7 +161,7 @@ aiRouter.post('/chat', requireAuth, async (req: AuthedRequest, res) => {
       },
     });
   } catch (err) {
-    const mapped = mapGeminiError(err);
+    const mapped = mapAiProviderError(err);
     res.status(mapped.status).json({ error: mapped.message });
   }
 });
@@ -220,7 +220,7 @@ aiRouter.post('/tests/generate', requireAuth, async (req: AuthedRequest, res) =>
       res.status(422).json({ error: err instanceof Error ? err.message : 'No indexed materials found.' });
       return;
     }
-    const mapped = mapGeminiError(err);
+    const mapped = mapAiProviderError(err);
     res.status(mapped.status).json({ error: mapped.message });
   }
 });

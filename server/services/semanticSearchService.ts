@@ -1,4 +1,4 @@
-import { embedSingleQuery } from '../config/gemini.ts';
+import { embedSingleQuery } from '../config/localEmbeddings.ts';
 import { getSupabaseAdmin } from '../config/supabase.ts';
 import type { AuthenticatedUser } from '../middleware/auth.ts';
 import { formatSec } from './ragIngestionService.ts';

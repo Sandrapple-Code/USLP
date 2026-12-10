@@ -102,7 +102,7 @@ export function SetupScreen() {
                 { name: 'SUPABASE_URL', ok: env?.supabaseUrlConfigured },
                 { name: 'SUPABASE_ANON_KEY', ok: env?.supabaseAnonKeyConfigured },
                 { name: 'SUPABASE_SERVICE_ROLE_KEY', ok: env?.supabaseServiceRoleConfigured },
-                { name: 'GEMINI_API_KEY', ok: env?.geminiConfigured },
+                { name: 'GROQ_API_KEY', ok: env?.groqConfigured },
               ].map((item) => (
                 <div key={item.name} className="py-2.5 flex items-center justify-between gap-2">
                   <code className="font-mono font-semibold text-[#303030]">{item.name}</code>

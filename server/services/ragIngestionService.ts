@@ -1,12 +1,10 @@
 import path from 'path';
 import { RecursiveCharacterTextSplitter } from '@langchain/textsplitters';
 import WordExtractor from 'word-extractor';
+import { toFile } from 'groq-sdk';
 import { getSupabaseAdmin } from '../config/supabase.ts';
-import {
-  embedTexts,
-  GEMINI_TRANSCRIBE_MODEL,
-  getGeminiClient,
-} from '../config/gemini.ts';
+import { GROQ_TRANSCRIBE_MODEL, getGroqClient } from '../config/groq.ts';
+import { embedTexts } from '../config/localEmbeddings.ts';
 import { downloadFromSupabaseStorage } from './storageService.ts';
 
 export type ProcessingStatus =
@@ -140,42 +138,74 @@ function parseTimestampedTranscript(rawTranscript: string): TranscriptSegment[] 
 }
 
 async function transcribeLectureMedia(buffer: Buffer, mimeType: string): Promise<string> {
-  const ai = getGeminiClient();
-  if (!ai) {
-    throw new Error('GEMINI_API_KEY is not configured; speech-to-text transcription cannot run.');
+  const groq = getGroqClient();
+  if (!groq) {
+    throw new Error('GROQ_API_KEY is not configured; speech-to-text transcription cannot run.');
   }
 
-  // Inline media limit safeguard (~18 MB base64 payload)
-  if (buffer.byteLength > 18 * 1024 * 1024) {
+  if (buffer.byteLength > 25 * 1024 * 1024) {
     throw new Error(
-      'Uploaded video/audio exceeds 18 MB inline transcription limit. Please upload a compressed audio track or attach a timestamped transcript.'
+      'Uploaded audio/video exceeds Groq transcription\'s 25 MB file limit. Please upload a compressed audio track or attach a timestamped transcript.'
     );
   }
 
   const normalizedMime = mimeType.startsWith('audio/') || mimeType.startsWith('video/')
     ? mimeType
-    : 'audio/mp3';
-
-  const response = await ai.models.generateContent({
-    model: GEMINI_TRANSCRIBE_MODEL,
-    contents: {
-      parts: [
-        {
-          inlineData: {
-            mimeType: normalizedMime,
-            data: buffer.toString('base64'),
-          },
-        },
-        {
-          text: 'Transcribe this MIT Manipal engineering lecture accurately. Prefix each topic or spoken section with a timestamp in [MM:SS] format on its own line (e.g. [00:00] Introduction to Deadlocks...). Preserve technical formulas and terminology accurately.',
-        },
-      ],
-    },
+    : 'audio/mpeg';
+  const knownExtensions: Record<string, string> = {
+    'audio/mpeg': 'mp3',
+    'audio/mp3': 'mp3',
+    'audio/wav': 'wav',
+    'audio/x-wav': 'wav',
+    'audio/mp4': 'm4a',
+    'audio/webm': 'webm',
+    'audio/ogg': 'ogg',
+    'video/mp4': 'mp4',
+    'video/webm': 'webm',
+    'video/quicktime': 'mov',
+  };
+  const extension = knownExtensions[normalizedMime] ?? 'mp3';
+  const filename = `lecture.${extension}`;
+  const file = await toFile(buffer, filename, { type: normalizedMime });
+  const response: unknown = await groq.audio.transcriptions.create({
+    model: GROQ_TRANSCRIBE_MODEL,
+    file,
+    prompt: 'Accurately transcribe this MIT Manipal engineering lecture. Preserve technical formulas, terminology, and names.',
+    response_format: 'verbose_json',
+    timestamp_granularities: ['segment'],
   });
 
-  const text = cleanExtractedText(response.text ?? '');
+  const segments =
+    typeof response === 'object' && response !== null && 'segments' in response
+      ? response.segments
+      : null;
+  const timestampedText = Array.isArray(segments)
+    ? segments
+        .flatMap((segment: unknown) => {
+          if (
+            typeof segment !== 'object' ||
+            segment === null ||
+            !('start' in segment) ||
+            !('text' in segment) ||
+            typeof segment.start !== 'number' ||
+            typeof segment.text !== 'string'
+          ) {
+            return [];
+          }
+          return [`[${formatSec(segment.start)}] ${segment.text.trim()}`];
+        })
+        .join('\n')
+    : '';
+  const responseText =
+    typeof response === 'object' &&
+    response !== null &&
+    'text' in response &&
+    typeof response.text === 'string'
+      ? response.text
+      : '';
+  const text = cleanExtractedText(timestampedText || responseText);
   if (!text) {
-    throw new Error('Speech-to-text returned an empty transcript.');
+    throw new Error('Groq speech-to-text returned an empty transcript.');
   }
   return text;
 }
@@ -341,7 +371,7 @@ async function runIngestionPipeline(params: {
       throw new Error('Text splitting produced zero indexable chunks.');
     }
 
-    // Generate one 768-dimensional embedding per chunk.
+    // Generate one local embedding per chunk in the database's 768-dimension format.
     await updateDocumentStatus(doc.id, 'Generating embeddings');
     const vectors = await embedTexts(chunkDrafts.map((c) => c.content));
 

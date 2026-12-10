@@ -3,12 +3,12 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { getEnvStatus } from '../config/env.ts';
+import { GROQ_CHAT_MODEL, GROQ_TRANSCRIBE_MODEL } from '../config/groq.ts';
 import {
   EMBEDDING_DIMENSION,
-  GEMINI_CHAT_MODEL,
-  GEMINI_EMBEDDING_MODEL,
-  GEMINI_TRANSCRIBE_MODEL,
-} from '../config/gemini.ts';
+  LOCAL_EMBEDDING_DIMENSION,
+  LOCAL_EMBEDDING_MODEL,
+} from '../config/localEmbeddings.ts';
 import { checkDatabaseReadiness, getSupabaseAdmin } from '../config/supabase.ts';
 import { requireAuth, requireRole } from '../middleware/auth.ts';
 
@@ -47,7 +47,7 @@ systemRouter.get('/status', async (_req, res) => {
       };
 
   res.json({
-    ok: env.isSupabaseConfigured && db.connected && db.schemaReady,
+    ok: env.isSupabaseConfigured && env.groqConfigured && db.connected && db.schemaReady,
     env,
     db,
   });
@@ -80,7 +80,7 @@ systemRouter.get('/migrations', requireAuth, requireRole('admin'), (_req, res) =
 });
 
 // ============================================================================
-// ADMIN-ONLY SYSTEM DIAGNOSTICS (Database, Auth, Storage, pgvector, RAG, Gemini)
+// ADMIN-ONLY SYSTEM DIAGNOSTICS (Database, Auth, Storage, pgvector, RAG, AI providers)
 // ============================================================================
 systemRouter.get(
   '/admin-diagnostics',
@@ -126,7 +126,7 @@ systemRouter.get(
             ready: false,
             hybridSearchReady: false,
             totalChunks: 0,
-            embeddingModel: GEMINI_EMBEDDING_MODEL,
+            embeddingModel: LOCAL_EMBEDDING_MODEL,
             dimensions: EMBEDDING_DIMENSION,
             error: db.error ?? 'Vector store unavailable.',
           },
@@ -137,11 +137,15 @@ systemRouter.get(
             failedCount: 0,
             documents: [],
           },
-          geminiApi: {
-            configured: env.geminiConfigured,
-            chatModel: GEMINI_CHAT_MODEL,
-            embeddingModel: GEMINI_EMBEDDING_MODEL,
-            transcriptionModel: GEMINI_TRANSCRIBE_MODEL,
+          groqApi: {
+            configured: env.groqConfigured,
+            chatModel: GROQ_CHAT_MODEL,
+            transcriptionModel: GROQ_TRANSCRIBE_MODEL,
+          },
+          localEmbeddings: {
+            model: LOCAL_EMBEDDING_MODEL,
+            dimensions: LOCAL_EMBEDDING_DIMENSION,
+            storedDimensions: EMBEDDING_DIMENSION,
           },
           documentErrors: [],
           failedJobs: [],
@@ -234,7 +238,7 @@ systemRouter.get(
           ready: !chunksRes.error,
           hybridSearchReady: !chunksRes.error && !hybridProbeRes.error,
           totalChunks: chunksRes.count ?? 0,
-          embeddingModel: GEMINI_EMBEDDING_MODEL,
+          embeddingModel: LOCAL_EMBEDDING_MODEL,
           dimensions: EMBEDDING_DIMENSION,
           error: chunksRes.error?.message ?? null,
         },
@@ -245,11 +249,15 @@ systemRouter.get(
           failedCount,
           documents: docs,
         },
-        geminiApi: {
-          configured: env.geminiConfigured,
-          chatModel: GEMINI_CHAT_MODEL,
-          embeddingModel: GEMINI_EMBEDDING_MODEL,
-          transcriptionModel: GEMINI_TRANSCRIBE_MODEL,
+        groqApi: {
+          configured: env.groqConfigured,
+          chatModel: GROQ_CHAT_MODEL,
+          transcriptionModel: GROQ_TRANSCRIBE_MODEL,
+        },
+        localEmbeddings: {
+          model: LOCAL_EMBEDDING_MODEL,
+          dimensions: LOCAL_EMBEDDING_DIMENSION,
+          storedDimensions: EMBEDDING_DIMENSION,
         },
         documentErrors: (errorDocsRes.data ?? []).filter((d) => Boolean(d.error_message?.trim())),
         failedJobs: failedDocsRes.data ?? [],

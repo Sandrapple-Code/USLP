@@ -433,7 +433,7 @@ create table if not exists public.pyq_papers (
 
 create index if not exists idx_pyq_subject_year on public.pyq_papers(subject_id, exam_year);
 
--- 12. Document Vector Chunks (pgvector 768-dim for gemini-embedding-2)
+-- 12. Document Vector Chunks (768-dim storage; local 384-dim embeddings are padded to fit)
 create table if not exists public.document_chunks (
   id uuid primary key default gen_random_uuid(),
   document_id uuid not null references public.documents(id) on delete cascade,

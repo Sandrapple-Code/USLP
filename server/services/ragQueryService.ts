@@ -1,7 +1,6 @@
-import { Type } from '@google/genai';
 import { Annotation, END, START, StateGraph } from '@langchain/langgraph';
 import { getSupabaseAdmin } from '../config/supabase.ts';
-import { getGeminiClient, runWithGeminiChatModel } from '../config/gemini.ts';
+import { GROQ_CHAT_MODEL, getGroqClient } from '../config/groq.ts';
 import type { AuthenticatedUser } from '../middleware/auth.ts';
 import { semanticSearchChunks, type SemanticChunkHit } from './semanticSearchService.ts';
 
@@ -37,7 +36,7 @@ const RagGraphState = Annotation.Root({
 });
 
 async function classifyIntentNode(state: typeof RagGraphState.State) {
-  const ai = getGeminiClient();
+  const ai = getGroqClient();
   if (!ai) {
     return {
       intent: state.user.role === 'student' ? ('hybrid' as const) : ('vector_rag' as const),
@@ -70,29 +69,33 @@ async function classifyIntentNode(state: typeof RagGraphState.State) {
       .filter(Boolean)
       .join('\n');
 
-    const res = await runWithGeminiChatModel((model) =>
-      ai.models.generateContent({
-        model,
-        contents: prompt,
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
+    const res = await ai.chat.completions.create({
+      model: GROQ_CHAT_MODEL,
+      messages: [{ role: 'user', content: prompt }],
+      response_format: {
+        type: 'json_schema',
+        json_schema: {
+          name: 'query_intent',
+          strict: true,
+          schema: {
+            type: 'object',
             properties: {
               intent: {
-                type: Type.STRING,
+                type: 'string',
                 enum: ['structured_db', 'vector_rag', 'hybrid', 'general'],
               },
-              semanticQuery: { type: Type.STRING },
-              useHistory: { type: Type.BOOLEAN },
+              semanticQuery: { type: 'string' },
+              useHistory: { type: 'boolean' },
             },
             required: ['intent', 'semanticQuery', 'useHistory'],
+            additionalProperties: false,
           },
         },
-      })
-    );
+      },
+    });
 
-    const parsed = JSON.parse((res.text ?? '{}').trim()) as {
+    const classification = res.choices[0]?.message.content;
+    const parsed = JSON.parse((typeof classification === 'string' ? classification : '{}').trim()) as {
       intent?: string;
       semanticQuery?: string;
       useHistory?: boolean;
@@ -260,9 +263,9 @@ async function retrieveVectorChunksNode(state: typeof RagGraphState.State) {
 }
 
 async function generateGroundedResponseNode(state: typeof RagGraphState.State) {
-  const ai = getGeminiClient();
+  const ai = getGroqClient();
   if (!ai) {
-    throw new Error('GEMINI_API_KEY is not configured on the server.');
+    throw new Error('GROQ_API_KEY is not configured on the server.');
   }
 
   const vectorContext =
@@ -278,7 +281,7 @@ async function generateGroundedResponseNode(state: typeof RagGraphState.State) {
       : 'NO MATCHING INDEXED DOCUMENTS WERE RETRIEVED FROM PGVECTOR.';
 
   const systemInstruction = [
-    'You are a helpful AI assistant for Manipal Institute of Technology (MIT), Manipal. Answer the user’s current question directly, including general-knowledge questions, casual conversation, writing, and reasoning. Do not refuse simply because the question is outside the uploaded academic materials.',
+    'You are a helpful AI assistant for Manipal Institute of Technology (MIT), Manipal. Answer the user\'s current question directly, including general-knowledge questions, casual conversation, writing, and reasoning. Do not refuse simply because the question is outside the uploaded academic materials.',
     'GROUNDING AND CONTEXT RULES:',
     '1. For personal official student data (attendance, marks, SGPA/CGPA, enrolments, profile), rely EXCLUSIVELY on the VERIFIED POSTGRESQL RECORDS section. Never invent or estimate these facts. If the records do not contain the answer, say you cannot verify it from the available records.',
     '2. For course concepts and study questions, use relevant RETRIEVED ACADEMIC DOCUMENTS when available. Cite the exact source filename and lecture timestamp where available. Never invent citations.',
@@ -292,26 +295,22 @@ async function generateGroundedResponseNode(state: typeof RagGraphState.State) {
   ].join('\n');
 
   const priorTurns = (state.useHistory ? state.history.slice(-8) : []).map((m) => ({
-    role: m.role === 'assistant' ? 'model' : 'user',
-    parts: [{ text: m.content.slice(0, 3000) }],
+    role: m.role,
+    content: m.content.slice(0, 3000),
   }));
 
-  const response = await runWithGeminiChatModel((model) =>
-    ai.models.generateContent({
-      model,
-      contents: [
-        ...priorTurns,
-        { role: 'user', parts: [{ text: state.question.slice(0, 4000) }] },
-      ],
-      config: {
-        systemInstruction,
-      },
-    })
-  );
+  const response = await ai.chat.completions.create({
+    model: GROQ_CHAT_MODEL,
+    messages: [
+      { role: 'system', content: systemInstruction },
+      ...priorTurns,
+      { role: 'user', content: state.question.slice(0, 4000) },
+    ],
+  });
 
-  const answer = (response.text ?? '').trim();
+  const answer = (response.choices[0]?.message.content ?? '').trim();
   if (!answer) {
-    throw new Error('Gemini returned an empty response.');
+    throw new Error('Groq returned an empty response.');
   }
 
   return { answer };

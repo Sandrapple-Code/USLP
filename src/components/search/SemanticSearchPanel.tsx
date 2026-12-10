@@ -54,7 +54,7 @@ export function SemanticSearchPanel({
   defaultSubjectId = '',
   placeholder = 'Search by concept, formula, or question (e.g. "how to prevent deadlocks in OS")...',
   title = 'Semantic Vector Search',
-  subtitle = 'Searches inside indexed PDFs, lecture transcripts, and PYQ papers by meaning using Gemini embeddings and pgvector.',
+  subtitle = 'Searches inside indexed PDFs, lecture transcripts, and PYQ papers by meaning using local embeddings and pgvector.',
   compact = false,
   onOpenLectureTimestamp,
   onAskAi,
