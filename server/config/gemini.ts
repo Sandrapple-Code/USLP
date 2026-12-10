@@ -1,9 +1,12 @@
 import { GoogleGenAI } from '@google/genai';
 import { getEnvConfig, getEnvStatus } from './env.ts';
 
-export const GEMINI_CHAT_MODEL = 'gemini-4-hydrogen';
-export const GEMINI_EMBEDDING_MODEL = 'gemini-embedding-2';
-export const GEMINI_TRANSCRIBE_MODEL = 'gemini-3.5-transcribe';
+export const GEMINI_CHAT_MODEL =
+  (process.env.GEMINI_CHAT_MODEL ?? '').trim() || 'gemini-4-hydrogen';
+export const GEMINI_EMBEDDING_MODEL =
+  (process.env.GEMINI_EMBEDDING_MODEL ?? '').trim() || 'gemini-embedding-2';
+export const GEMINI_TRANSCRIBE_MODEL =
+  (process.env.GEMINI_TRANSCRIBE_MODEL ?? '').trim() || 'gemini-4-hydrogen';
 export const EMBEDDING_DIMENSION = 768;
 
 let cachedAi: GoogleGenAI | null = null;
@@ -51,13 +54,12 @@ export async function embedTexts(
   if (texts.length === 0) return [];
 
   const vectors: number[][] = [];
-  // Process in safe batches of 16 chunks
-  const batchSize = 16;
-  for (let i = 0; i < texts.length; i += batchSize) {
-    const batch = texts.slice(i, i + batchSize);
+  // Gemini Embedding 2 aggregates multiple inputs into one embedding.
+  // Embed each chunk independently so the vector count matches the chunk count.
+  for (const text of texts) {
     const result = await ai.models.embedContent({
       model: GEMINI_EMBEDDING_MODEL,
-      contents: batch,
+      contents: text,
       config: {
         taskType,
         outputDimensionality: EMBEDDING_DIMENSION,
@@ -65,8 +67,8 @@ export async function embedTexts(
     });
 
     const embeddings = result.embeddings ?? [];
-    if (embeddings.length !== batch.length) {
-      throw new Error('Embedding response count did not match input chunk batch size.');
+    if (embeddings.length !== 1) {
+      throw new Error('Embedding response did not contain exactly one vector.');
     }
 
     for (const emb of embeddings) {

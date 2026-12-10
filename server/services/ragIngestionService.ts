@@ -341,7 +341,7 @@ async function runIngestionPipeline(params: {
       throw new Error('Text splitting produced zero indexable chunks.');
     }
 
-    // Generate embeddings via Gemini gemini-embedding-2 (768-dim)
+    // Generate one 768-dimensional embedding per chunk.
     await updateDocumentStatus(doc.id, 'Generating embeddings');
     const vectors = await embedTexts(chunkDrafts.map((c) => c.content));
 
