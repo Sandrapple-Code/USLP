@@ -1,7 +1,7 @@
 import { Type } from '@google/genai';
 import { Annotation, END, START, StateGraph } from '@langchain/langgraph';
 import { getSupabaseAdmin } from '../config/supabase.ts';
-import { GEMINI_CHAT_MODEL, getGeminiClient } from '../config/gemini.ts';
+import { getGeminiClient, runWithGeminiChatModel } from '../config/gemini.ts';
 import type { AuthenticatedUser } from '../middleware/auth.ts';
 import { semanticSearchChunks, type SemanticChunkHit } from './semanticSearchService.ts';
 
@@ -70,25 +70,27 @@ async function classifyIntentNode(state: typeof RagGraphState.State) {
       .filter(Boolean)
       .join('\n');
 
-    const res = await ai.models.generateContent({
-      model: GEMINI_CHAT_MODEL,
-      contents: prompt,
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            intent: {
-              type: Type.STRING,
-              enum: ['structured_db', 'vector_rag', 'hybrid', 'general'],
+    const res = await runWithGeminiChatModel((model) =>
+      ai.models.generateContent({
+        model,
+        contents: prompt,
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              intent: {
+                type: Type.STRING,
+                enum: ['structured_db', 'vector_rag', 'hybrid', 'general'],
+              },
+              semanticQuery: { type: Type.STRING },
+              useHistory: { type: Type.BOOLEAN },
             },
-            semanticQuery: { type: Type.STRING },
-            useHistory: { type: Type.BOOLEAN },
+            required: ['intent', 'semanticQuery', 'useHistory'],
           },
-          required: ['intent', 'semanticQuery', 'useHistory'],
         },
-      },
-    });
+      })
+    );
 
     const parsed = JSON.parse((res.text ?? '{}').trim()) as {
       intent?: string;
@@ -294,16 +296,18 @@ async function generateGroundedResponseNode(state: typeof RagGraphState.State) {
     parts: [{ text: m.content.slice(0, 3000) }],
   }));
 
-  const response = await ai.models.generateContent({
-    model: GEMINI_CHAT_MODEL,
-    contents: [
-      ...priorTurns,
-      { role: 'user', parts: [{ text: state.question.slice(0, 4000) }] },
-    ],
-    config: {
-      systemInstruction,
-    },
-  });
+  const response = await runWithGeminiChatModel((model) =>
+    ai.models.generateContent({
+      model,
+      contents: [
+        ...priorTurns,
+        { role: 'user', parts: [{ text: state.question.slice(0, 4000) }] },
+      ],
+      config: {
+        systemInstruction,
+      },
+    })
+  );
 
   const answer = (response.text ?? '').trim();
   if (!answer) {

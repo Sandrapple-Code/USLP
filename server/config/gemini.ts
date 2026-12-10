@@ -2,7 +2,9 @@ import { GoogleGenAI } from '@google/genai';
 import { getEnvConfig, getEnvStatus } from './env.ts';
 
 export const GEMINI_CHAT_MODEL =
-  (process.env.GEMINI_CHAT_MODEL ?? '').trim() || 'gemini-4-hydrogen';
+  (process.env.GEMINI_CHAT_MODEL ?? '').trim() || 'gemini-4-neon';
+export const GEMINI_CHAT_FALLBACK_MODEL =
+  (process.env.GEMINI_CHAT_FALLBACK_MODEL ?? '').trim() || 'gemini-3.6-flash';
 export const GEMINI_EMBEDDING_MODEL =
   (process.env.GEMINI_EMBEDDING_MODEL ?? '').trim() || 'gemini-embedding-2';
 export const GEMINI_TRANSCRIBE_MODEL =
@@ -25,6 +27,31 @@ export function getGeminiClient(): GoogleGenAI | null {
     });
   }
   return cachedAi;
+}
+
+export async function runWithGeminiChatModel<T>(
+  generate: (model: string) => Promise<T>
+): Promise<T> {
+  try {
+    return await generate(GEMINI_CHAT_MODEL);
+  } catch (error) {
+    const raw = error instanceof Error ? error.message : String(error);
+    const lower = raw.toLowerCase();
+    const temporarilyUnavailable =
+      lower.includes('503') ||
+      lower.includes('unavailable') ||
+      lower.includes('high demand') ||
+      lower.includes('overloaded');
+
+    if (!temporarilyUnavailable || GEMINI_CHAT_MODEL === GEMINI_CHAT_FALLBACK_MODEL) {
+      throw error;
+    }
+
+    console.warn(
+      `Gemini chat model ${GEMINI_CHAT_MODEL} is temporarily unavailable; retrying with ${GEMINI_CHAT_FALLBACK_MODEL}.`
+    );
+    return generate(GEMINI_CHAT_FALLBACK_MODEL);
+  }
 }
 
 export type EmbeddingTaskType = 'RETRIEVAL_DOCUMENT' | 'RETRIEVAL_QUERY';
@@ -100,6 +127,12 @@ export function mapGeminiError(error: unknown): { status: number; message: strin
     return {
       status: 429,
       message: 'Gemini API rate limit reached. Please retry in a few seconds.',
+    };
+  }
+  if (lower.includes('503') || lower.includes('unavailable') || lower.includes('high demand')) {
+    return {
+      status: 503,
+      message: 'Gemini is temporarily unavailable or overloaded. Please retry shortly.',
     };
   }
   if (lower.includes('not_found') || lower.includes('404')) {
