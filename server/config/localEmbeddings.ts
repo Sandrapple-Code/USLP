@@ -29,6 +29,34 @@ export function toStoredEmbedding(values: number[]): number[] {
   return [...normalized, ...new Array(EMBEDDING_DIMENSION - LOCAL_EMBEDDING_DIMENSION).fill(0)];
 }
 
+export async function extractEmbeddingRows(
+  batch: string[],
+  runInference: (texts: string[]) => Promise<number[][]>
+): Promise<number[][]> {
+  let rows = await runInference(batch);
+
+  if (rows.length !== batch.length && batch.length > 1) {
+    rows = [];
+    for (const text of batch) {
+      const singleRows = await runInference([text]);
+      if (singleRows.length !== 1) {
+        throw new Error(
+          `Local embedding model returned ${singleRows.length} rows for a single-text fallback; expected 1.`
+        );
+      }
+      rows.push(singleRows[0]);
+    }
+  }
+
+  if (rows.length !== batch.length) {
+    throw new Error(
+      `Local embedding response count (${rows.length}) did not match the input batch size (${batch.length}).`
+    );
+  }
+
+  return rows;
+}
+
 async function getExtractor(): Promise<FeatureExtractionPipeline> {
   if (!extractorPromise) {
     extractorPromise = pipeline('feature-extraction', LOCAL_EMBEDDING_MODEL, {
@@ -48,11 +76,10 @@ export async function embedTexts(texts: string[]): Promise<number[][]> {
 
   for (let i = 0; i < texts.length; i += EMBEDDING_BATCH_SIZE) {
     const batch = texts.slice(i, i + EMBEDDING_BATCH_SIZE);
-    const output = await extractor(batch, { pooling: 'mean', normalize: true });
-    const rows = output.tolist();
-    if (rows.length !== batch.length) {
-      throw new Error('Local embedding response count did not match the input batch size.');
-    }
+    const rows = await extractEmbeddingRows(batch, async (textsInBatch) => {
+      const output = await extractor(textsInBatch, { pooling: 'mean', normalize: true });
+      return output.tolist();
+    });
 
     for (const row of rows) {
       if (
