@@ -25,6 +25,7 @@ export const ROLE_ROUTES: Record<PlatformRole, AppRoute[]> = {
     'pyqs',
     'ai-assistant',
     'test-generator',
+    'exam-paper-generator',
     'system-settings',
   ],
   teacher: [
@@ -34,6 +35,7 @@ export const ROLE_ROUTES: Record<PlatformRole, AppRoute[]> = {
     'lms',
     'pyqs',
     'ai-assistant',
+    'exam-paper-generator',
   ],
   student: [
     'dashboard',
@@ -43,6 +45,7 @@ export const ROLE_ROUTES: Record<PlatformRole, AppRoute[]> = {
     'pyqs',
     'ai-assistant',
     'test-generator',
+    'exam-paper-generator',
   ],
 };
 

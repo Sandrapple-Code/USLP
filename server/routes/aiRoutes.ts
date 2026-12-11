@@ -9,6 +9,10 @@ import {
   generateRagPracticeTest,
   type GeneratedQuestion,
 } from '../services/testGeneratorService.ts';
+import {
+  generateRagExamPaper,
+  listUserExamPapers,
+} from '../services/examPaperGeneratorService.ts';
 
 export const aiRouter = express.Router();
 
@@ -284,5 +288,63 @@ aiRouter.post('/tests/:id/submit', requireAuth, async (req: AuthedRequest, res) 
     res.json({ test: updated });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to score test attempt.' });
+  }
+});
+
+// ============================================================================
+// RAG MID-SEM & END-SEM QUESTION PAPER GENERATOR (Official MAHE Blueprints)
+// ============================================================================
+aiRouter.get('/exam-papers', requireAuth, async (req: AuthedRequest, res) => {
+  try {
+    const result = await listUserExamPapers(req.user!.id);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load exam papers.' });
+  }
+});
+
+aiRouter.post('/exam-papers/generate', requireAuth, async (req: AuthedRequest, res) => {
+  try {
+    const schema = z.object({
+      subjectId: z.string().uuid(),
+      examType: z.enum(['Mid-Sem', 'End-Sem']),
+      semesterLabel: z.string().trim().max(80).optional(),
+      departmentLabel: z.string().trim().max(140).optional(),
+      examDateLabel: z.string().trim().max(40).optional(),
+      examSessionLabel: z.string().trim().max(60).optional(),
+      topics: z.array(z.string().max(120)).optional(),
+      difficulty: z.enum(['Easy', 'Medium', 'Hard']).optional(),
+      sourceTypes: z.array(z.enum(['lms_material', 'lecture_transcript', 'pyq_paper'])).optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid exam paper configuration.' });
+      return;
+    }
+
+    const paper = await generateRagExamPaper({
+      user: req.user!,
+      subjectId: parsed.data.subjectId,
+      examType: parsed.data.examType,
+      semesterLabel: parsed.data.semesterLabel,
+      departmentLabel: parsed.data.departmentLabel,
+      examDateLabel: parsed.data.examDateLabel,
+      examSessionLabel: parsed.data.examSessionLabel,
+      topics: (parsed.data.topics ?? []).map((t) => t.trim()).filter(Boolean),
+      difficulty: parsed.data.difficulty ?? 'Medium',
+      sourceTypes: parsed.data.sourceTypes?.length
+        ? parsed.data.sourceTypes
+        : ['lms_material', 'lecture_transcript', 'pyq_paper'],
+    });
+
+    res.status(201).json({ paper });
+  } catch (err) {
+    const statusCode = (err as Error & { statusCode?: number }).statusCode;
+    if (statusCode === 422) {
+      res.status(422).json({ error: err instanceof Error ? err.message : 'No indexed materials found.' });
+      return;
+    }
+    const mapped = mapGeminiError(err);
+    res.status(mapped.status).json({ error: mapped.message });
   }
 });
